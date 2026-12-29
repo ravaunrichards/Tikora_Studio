@@ -16,7 +16,7 @@ The architecture is informed by workflows and capabilities found in Pro Tools, C
 - Editable 16-step MIDI piano roll with 12 chromatic pitches, tempo, synth lead, bass, plucked-key and General MIDI-style electronic drum voices.
 - Standard MIDI file import/export, General MIDI-style drum mapping, and MIDI-note persistence in local projects.
 - Stereo 48 kHz 16-bit PCM WAV mixdown of imported audio and sequenced notes.
-- Browser-local project save, reopen and delete using IndexedDB, including imported source blobs and track settings; portable project-bundle JSON import/export packages source audio and MIDI for transfer; structured ZIP export creates Session, Audio/Originals, MIDI and Lyrics folders with a README and session manifest.
+- Browser-local project save, reopen and delete using IndexedDB, including imported source blobs and track settings; portable project-bundle JSON import/export packages source audio and MIDI for transfer; structured ZIP export creates Session, Audio/Originals, Video/Source, Artwork/Source, MIDI and Lyrics folders with a README and session manifest.
 - Separate music-video workspace that reuses TIKORA's existing video editor, adds a selectable song soundtrack alongside source audio and voiceover, and supports browser-capability-dependent MP4 or WebM output.
 - Artwork/thumbnail workspace reusing TIKORA's existing photo editor.
 - Authenticated TIKORA sound catalogue reuse.
