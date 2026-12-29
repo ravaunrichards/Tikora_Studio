@@ -265,8 +265,8 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
         gain.gain.value = track.gain; pan.pan.value = track.pan
         source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master); source.start(0)
       }
-      await saveFile(wavBlob(await offline.startRendering()), (title || 'tikora-project') + '-mix.wav')
-      setNotice('Exported stereo 16-bit PCM WAV at 48 kHz.')
+      await saveFile(wavBlob(await offline.startRendering(), wavBitDepth), (title || 'tikora-project') + '-mix.wav')
+      setNotice('Exported stereo ' + (wavBitDepth === 32 ? '32-bit float' : wavBitDepth + '-bit PCM') + ' WAV at ' + (exportSampleRate / 1000) + ' kHz.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'WAV export failed.') }
     finally { setBusy(false) }
   }
