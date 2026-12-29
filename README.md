@@ -11,7 +11,7 @@ The architecture is informed by workflows and capabilities found in Pro Tools, C
 ## Implemented browser-native capabilities
 
 - Multitrack audio import and microphone recording where supported.
-- Synchronized stereo playback, waveform overview, per-track gain, pan, mute, solo and three-band EQ.
+- Synchronized stereo playback, waveform overview, non-destructive per-track trim, timeline offset, fade-in/fade-out, gain, pan, mute, solo and three-band EQ.
 - Master-bus dynamics compression, generated room reverb, delay sends and output limiting.
 - Editable 16-step MIDI piano roll with 12 chromatic pitches, tempo, synth lead, bass, plucked-key and General MIDI-style electronic drum voices.
 - Standard MIDI file import/export, General MIDI-style drum mapping, and MIDI-note persistence in local projects.
