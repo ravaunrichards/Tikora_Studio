@@ -55,3 +55,14 @@
 .ts-lyric-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;color:var(--ts-muted,#9aa9bf);font-size:12px}
 
 .ts-file-label{font-size:12px;color:var(--ts-muted,#9aa9bf);align-self:center;max-width:100%;overflow-wrap:anywhere}
+
+
+/* Original interactive 3D room */
+.ts-room-panel{overflow:hidden}
+.ts-room-viewer{position:relative;min-height:420px;border:1px solid var(--ts-border,#29354a);border-radius:18px;overflow:hidden;background:radial-gradient(ellipse at 50% 35%,#26394a 0%,#101722 65%,#090e15 100%)}
+.ts-room-viewer model-viewer{--poster-color:transparent}
+.ts-room-poster{display:block;width:100%;height:min(72vh,720px);min-height:420px;object-fit:contain;background:#101722}
+.ts-room-status{font-size:12px;color:var(--ts-muted,#9aa9bf);padding:10px 2px}
+.ts-room-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;font-size:12px;color:var(--ts-muted,#9aa9bf);border-top:1px solid var(--ts-border,#29354a);padding-top:12px}
+.ts-room-meta a{color:#65d9c0;text-decoration:underline;text-underline-offset:3px}
+@media(max-width:600px){.ts-room-viewer,.ts-room-poster{min-height:320px}.ts-room-meta{gap:8px 12px}}
