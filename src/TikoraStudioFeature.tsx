@@ -6,8 +6,22 @@ import { STUDIO_COURSES } from './course-catalog'
 import { createStudioZip } from './project-archive'
 import StudioRoomViewer from './StudioRoomViewer'
 
-type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
+type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean; trimStart?: number; trimEnd?: number; offset?: number; fadeIn?: number; fadeOut?: number }
 type SavedProject = { id: string; title: string; artist: string; bpm: number; lyrics?: string; masterThreshold: number; masterRatio: number; masterReverb?: number; masterDelay?: number; wavBitDepth?: 16 | 24 | 32; exportSampleRate?: 44100 | 48000 | 96000; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
+function clipLength(track: Track) { return Math.max(0.01, (track.trimEnd ?? track.buffer.duration) - (track.trimStart ?? 0)) }
+function applyClipEnvelope(gain: GainNode, track: Track, when: number, elapsed: number, remaining: number, length: number) {
+  const fadeIn = Math.min(track.fadeIn ?? 0, length)
+  const fadeOut = Math.min(track.fadeOut ?? 0, Math.max(0, length - fadeIn))
+  const inLevel = fadeIn > 0 ? Math.min(1, elapsed / fadeIn) : 1
+  const outLevel = fadeOut > 0 ? Math.min(1, remaining / fadeOut) : 1
+  gain.gain.setValueAtTime(Math.max(0.0001, track.gain * Math.min(inLevel, outLevel)), when)
+  if (fadeIn > elapsed) gain.gain.linearRampToValueAtTime(track.gain, when + (fadeIn - elapsed))
+  if (fadeOut > 0) {
+    const fadeStart = length - fadeOut
+    if (elapsed < fadeStart) gain.gain.setValueAtTime(track.gain, when + (fadeStart - elapsed))
+    gain.gain.linearRampToValueAtTime(0.0001, when + remaining)
+  }
+}
 function openStudioDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('tikora-studio-local-projects', 1)
@@ -149,7 +163,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const frameRef = useRef<number | null>(null)
   const visiblePitches = midiInstrument === 'drums' ? STUDIO_DRUM_PITCHES : STUDIO_PITCHES
-  const duration = useMemo(() => Math.max(tracks.reduce((max, track) => Math.max(max, track.buffer.duration), 0), midiNotes.reduce((max, note) => Math.max(max, (note.startBeat + note.durationBeats) * 60 / bpm), 0)), [tracks, midiNotes, bpm])
+  const duration = useMemo(() => Math.max(tracks.reduce((max, track) => Math.max(max, (track.offset ?? 0) + clipLength(track)), 0), midiNotes.reduce((max, note) => Math.max(max, (note.startBeat + note.durationBeats) * 60 / bpm), 0)), [tracks, midiNotes, bpm])
   const audible = useMemo(() => tracks.some(track => track.solo) ? tracks.filter(track => track.solo && !track.muted) : tracks.filter(track => !track.muted), [tracks])
   const getAudioContext = useCallback(() => { if (!context.current) context.current = new AudioContext(); return context.current }, [])
 
@@ -172,7 +186,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       const added: Track[] = []
       for (const file of accepted) {
         const buffer = await ctx.decodeAudioData(await file.arrayBuffer())
-        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, sourceBlob: file, buffer, gain: 0.85, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false })
+        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, sourceBlob: file, buffer, gain: 0.85, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false, trimStart: 0, trimEnd: buffer.duration, offset: 0, fadeIn: 0, fadeOut: 0 })
       }
       setTracks(current => [...current, ...added]); setNotice('Imported ' + added.length + ' audio track(s).')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Audio import failed.') }
@@ -193,15 +207,17 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     master.threshold.value = masterThreshold; master.knee.value = 6; master.ratio.value = masterRatio; master.attack.value = 0.003; master.release.value = 0.22
     connectMasterEffects(ctx, master, masterReverb, masterDelay)
     for (const track of audible) {
-      if (at >= track.buffer.duration) continue
+      const trimStart = track.trimStart ?? 0, trimEnd = track.trimEnd ?? track.buffer.duration, clipDuration = Math.max(0.01, trimEnd - trimStart), clipStart = track.offset ?? 0, clipEnd = clipStart + clipDuration
+      if (at >= clipEnd) continue
+      const elapsed = Math.max(0, at - clipStart), sourceOffset = trimStart + elapsed, remaining = Math.max(0.01, trimEnd - sourceOffset), when = ctx.currentTime + Math.max(0, clipStart - at)
       const source = ctx.createBufferSource(), low = ctx.createBiquadFilter(), mid = ctx.createBiquadFilter(), high = ctx.createBiquadFilter(), gain = ctx.createGain(), pan = ctx.createStereoPanner()
       source.buffer = track.buffer
       low.type = 'lowshelf'; low.frequency.value = 120; low.gain.value = track.low
       mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.8; mid.gain.value = track.mid
       high.type = 'highshelf'; high.frequency.value = 8000; high.gain.value = track.high
-      gain.gain.value = track.gain; pan.pan.value = track.pan
+      applyClipEnvelope(gain, track, when, elapsed, remaining, clipDuration); pan.pan.value = track.pan
       source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master)
-      source.start(0, at); active.push(source)
+      source.start(when, sourceOffset, remaining); active.push(source)
     }
     const secondsPerBeat = 60 / bpm
     for (const note of midiNotes) {
@@ -264,7 +280,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
         mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.8; mid.gain.value = track.mid
         high.type = 'highshelf'; high.frequency.value = 8000; high.gain.value = track.high
         gain.gain.value = track.gain; pan.pan.value = track.pan
-        source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master); source.start(0)
+        applyClipEnvelope(gain, track, 0, 0, clipLength(track), clipLength(track)); pan.pan.value = track.pan\n      source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master); source.start(0, track.trimStart ?? 0, clipLength(track))
       }
       await saveFile(wavBlob(await offline.startRendering(), wavBitDepth), (title || 'tikora-project') + '-mix.wav')
       setNotice('Exported stereo ' + (wavBitDepth === 32 ? '32-bit float' : wavBitDepth + '-bit PCM') + ' WAV at ' + (exportSampleRate / 1000) + ' kHz.')
@@ -405,7 +421,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       db.close()
       if (!project) throw new Error('The selected local project was not found.')
       const ctx = getAudioContext(), restored: Track[] = []
-      for (const track of project.tracks) restored.push({ ...track, buffer: await ctx.decodeAudioData(await track.sourceBlob.arrayBuffer()) })
+      for (const track of project.tracks) { const buffer = await ctx.decodeAudioData(await track.sourceBlob.arrayBuffer()); restored.push({ ...track, buffer, trimStart: track.trimStart ?? 0, trimEnd: track.trimEnd ?? buffer.duration, offset: track.offset ?? 0, fadeIn: track.fadeIn ?? 0, fadeOut: track.fadeOut ?? 0 }) }
       stop(true); setTracks(restored); setMidiNotes(project.midiNotes ?? []); setMidiInstrument(project.midiInstrument ?? 'synth'); setTitle(project.title); setArtist(project.artist); setLyrics(project.lyrics ?? ''); setBpm(project.bpm)
       setMasterThreshold(project.masterThreshold); setMasterRatio(project.masterRatio); setMasterReverb(project.masterReverb ?? 0.15); setMasterDelay(project.masterDelay ?? 0.08); setWavBitDepth(project.wavBitDepth ?? 24); setExportSampleRate(project.exportSampleRate ?? 48000); setCurrentProjectId(project.id)
       setNotice('Loaded ' + project.title + ' from this browser.')
@@ -512,7 +528,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       <section className="ts-midi"><div className="ts-midi-heading"><div><strong>MIDI PIANO ROLL & STEP SEQUENCER</strong><small>16-step bar · chromatic pitches / GM drum map · saved with this project</small></div><label>Instrument<select value={midiInstrument} onChange={event => setMidiInstrument(event.target.value as StudioMidiNote['instrument'])}><option value="synth">Synth lead</option><option value="bass">Bass</option><option value="pluck">Plucked keys</option><option value="drums">Electronic drums</option></select></label><button type="button" onClick={() => setMidiNotes([])} disabled={!midiNotes.length}>Clear MIDI</button></div><div className="ts-piano-roll"><div className="ts-piano-labels">{visiblePitches.map(pitch => <span key={pitch.note}>{pitch.label}</span>)}</div><div className="ts-piano-grid">{visiblePitches.map(pitch => <div className="ts-piano-row" key={pitch.note}>{Array.from({ length: 16 }, (_, step) => <button key={step} type="button" aria-label={'Toggle ' + pitch.label + ' step ' + (step + 1)} aria-pressed={midiNotes.some(note => note.pitch === pitch.note && note.startBeat === step * 0.25 && note.instrument === midiInstrument)} className={midiNotes.some(note => note.pitch === pitch.note && note.startBeat === step * 0.25 && note.instrument === midiInstrument) ? 'on' : ''} onClick={() => toggleMidiStep(pitch.note, step)} />)}</div>)}</div></div><p>{midiNotes.length} notes · 1 bar · tempo follows {bpm} BPM. Select a cell to add or remove a note.</p></section>
       <div className="ts-master"><strong>MASTER BUS</strong><label>WAV bit depth<select value={wavBitDepth} onChange={event => setWavBitDepth(Number(event.target.value) as 16 | 24 | 32)}><option value={16}>16-bit PCM</option><option value={24}>24-bit PCM</option><option value={32}>32-bit float</option></select></label><label>Export sample rate<select value={exportSampleRate} onChange={event => setExportSampleRate(Number(event.target.value) as 44100 | 48000 | 96000)}><option value={44100}>44.1 kHz</option><option value={48000}>48 kHz</option><option value={96000}>96 kHz</option></select></label><label>Reverb send <input type="range" min="0" max="1" step=".01" value={masterReverb} onChange={event => setMasterReverb(Number(event.target.value))} /> {Math.round(masterReverb * 100)}%</label><label>Delay send <input type="range" min="0" max="1" step=".01" value={masterDelay} onChange={event => setMasterDelay(Number(event.target.value))} /> {Math.round(masterDelay * 100)}%</label><span>True-peak safety limiter enabled</span><label>Compressor threshold <input type="range" min="-36" max="0" step="1" value={masterThreshold} onChange={event => setMasterThreshold(Number(event.target.value))} /> {masterThreshold} dB</label><label>Ratio <input type="range" min="1" max="12" step=".5" value={masterRatio} onChange={event => setMasterRatio(Number(event.target.value))} /> {masterRatio}:1</label></div><div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
       {tracks.length === 0 && midiNotes.length === 0 ? <div className="ts-empty"><strong>Your recording session starts here</strong><p>Import audio tracks or record a microphone take. Browser-supported WAV, MP3, FLAC, AAC and other decodable formats can be used.</p></div> : tracks.map((track, index) => <article className="ts-track" key={track.id}>
-        <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · {time(track.buffer.duration)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label><label>Low EQ<input type="range" min="-12" max="12" step=".5" value={track.low} onChange={event => updateTrack(track.id, { low: Number(event.target.value) })} /></label><label>Mid EQ<input type="range" min="-12" max="12" step=".5" value={track.mid} onChange={event => updateTrack(track.id, { mid: Number(event.target.value) })} /></label><label>High EQ<input type="range" min="-12" max="12" step=".5" value={track.high} onChange={event => updateTrack(track.id, { high: Number(event.target.value) })} /></label></div>
+        <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · clip {time(track.trimEnd ?? track.buffer.duration - (track.trimStart ?? 0))} · offset {time(track.offset ?? 0)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label><label>Low EQ<input type="range" min="-12" max="12" step=".5" value={track.low} onChange={event => updateTrack(track.id, { low: Number(event.target.value) })} /></label><label>Mid EQ<input type="range" min="-12" max="12" step=".5" value={track.mid} onChange={event => updateTrack(track.id, { mid: Number(event.target.value) })} /></label><label>High EQ<input type="range" min="-12" max="12" step=".5" value={track.high} onChange={event => updateTrack(track.id, { high: Number(event.target.value) })} /></label><label>Trim start <small>{time(track.trimStart ?? 0)}</small><input type="range" min="0" max={Math.max(0, (track.trimEnd ?? track.buffer.duration) - .05)} step=".01" value={track.trimStart ?? 0} onChange={event => updateTrack(track.id, { trimStart: Math.min(Number(event.target.value), (track.trimEnd ?? track.buffer.duration) - .05) })} /></label><label>Trim end <small>{time(track.trimEnd ?? track.buffer.duration)}</small><input type="range" min={(track.trimStart ?? 0) + .05} max={track.buffer.duration} step=".01" value={track.trimEnd ?? track.buffer.duration} onChange={event => updateTrack(track.id, { trimEnd: Number(event.target.value) })} /></label><label>Timeline offset <input type="number" min="0" max="600" step=".1" value={track.offset ?? 0} onChange={event => updateTrack(track.id, { offset: Math.max(0, Number(event.target.value) || 0) })} /></label><label>Fade in <input type="range" min="0" max={Math.min(10, clipLength(track))} step=".05" value={track.fadeIn ?? 0} onChange={event => updateTrack(track.id, { fadeIn: Number(event.target.value) })} /></label><label>Fade out <input type="range" min="0" max={Math.min(10, clipLength(track))} step=".05" value={track.fadeOut ?? 0} onChange={event => updateTrack(track.id, { fadeOut: Number(event.target.value) })} /></label></div>
         <div className="ts-wave">{Array.from({ length: 96 }, (_, i) => { const data = track.buffer.getChannelData(0), start = Math.floor(i / 96 * data.length), end = Math.max(start + 1, Math.floor((i + 1) / 96 * data.length)); let peak = 0; for (let j = start; j < end; j += Math.max(1, Math.floor((end - start) / 20))) peak = Math.max(peak, Math.abs(data[j] || 0)); return <i key={i} style={{ height: Math.max(4, peak * 92) + '%' }} /> })}<b style={{ left: (duration ? position / duration * 100 : 0) + '%' }} /></div>
       </article>)}
       <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/3-band EQ/mute/solo, master-bus compression, reverb and delay sends, output limiting, microphone capture, a 16-step MIDI piano roll, four built-in oscillator instruments, standard MIDI import/export, and stereo WAV mixdown at selectable 44.1/48/96 kHz with 16-bit PCM, 24-bit PCM or 32-bit float. Tempo-aware stretching, third-party plugin hosting, native hardware routing, multichannel export and advanced restoration/mastering processors are not yet implemented.</aside>
