@@ -45,3 +45,11 @@
 .ts-lesson>button{margin:12px 8px 0 0}
 @media(max-width:760px){.ts-course-layout{grid-template-columns:1fr}.ts-course-list{grid-template-columns:repeat(2,minmax(0,1fr))}.ts-course-content{padding:13px}}
 @media(max-width:420px){.ts-course-list{grid-template-columns:1fr}}
+
+
+/* Songwriting and lyric structure editor */
+.ts-lyric-tools{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.ts-lyric-tools button{font-size:12px}
+.ts-lyrics-label{display:grid;gap:8px;font-weight:700}
+.ts-lyrics-label textarea{width:100%;min-height:360px;resize:vertical;border:1px solid var(--ts-border,#34435a);border-radius:12px;background:#0c1421;color:#f4f7fb;padding:16px;font:15px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace}
+.ts-lyric-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;color:var(--ts-muted,#9aa9bf);font-size:12px}
