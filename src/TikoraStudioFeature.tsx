@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType }
 import './tikora-studio.css'
 import { STUDIO_PITCHES, STUDIO_DRUM_PITCHES, exportStudioMidi, importStudioMidi, scheduleStudioNote } from './midi-engine'
 import type { StudioMidiNote } from './midi-engine'
+import { STUDIO_COURSES } from './course-catalog'
 
 type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
 type SavedProject = { id: string; title: string; artist: string; bpm: number; masterThreshold: number; masterRatio: number; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
@@ -43,6 +44,15 @@ async function saveFile(blob: Blob, name: string) {
 
 export default function TikoraStudioFeature({ userId, displayName = 'TIKORA creator', onClose, VideoEditorComponent, ArtworkEditorComponent, AudioLibraryComponent, session, onOpenAcademy }: TikoraStudioFeatureProps) {
   const [workspace, setWorkspace] = useState<Workspace>('music')
+  const [selectedCourseId, setSelectedCourseId] = useState('recording')
+  const [selectedLessonIndex, setSelectedLessonIndex] = useState(0)
+  const [completedLessons, setCompletedLessons] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('tikora-studio-course-progress:' + userId) || '[]') as string[] }
+    catch { return [] }
+  })
+  const selectedCourse = STUDIO_COURSES.find(course => course.id === selectedCourseId) ?? STUDIO_COURSES[0]!
+  const selectedLesson = selectedCourse.lessons[selectedLessonIndex] ?? selectedCourse.lessons[0]!
+
   const [title, setTitle] = useState('Untitled production')
   const [artist, setArtist] = useState(displayName)
   const [bpm, setBpm] = useState(100)
@@ -212,6 +222,10 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Local project list is unavailable.') }
   }
   useEffect(() => { void refreshSavedProjects() }, [])
+  useEffect(() => {
+    try { localStorage.setItem('tikora-studio-course-progress:' + userId, JSON.stringify(completedLessons)) }
+    catch { /* course progress remains available for this session */ }
+  }, [completedLessons, userId])
   const saveProjectLocally = async () => {
     try {
       const db = await openStudioDatabase()
@@ -359,6 +373,6 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       {ArtworkEditorComponent ? <ArtworkEditorComponent files={artworkFiles} onExport={(index, file) => { void saveFile(file, file.name); setNotice('Edited artwork saved.') }} onNotice={setNotice} /> : <div className="ts-empty"><strong>Artwork editor unavailable</strong><p>The host application did not provide its existing photo editor.</p></div>}
       <p className="ts-notice" role="status">{notice}</p></section>}
     {workspace === 'sounds' && <section className="ts-panel"><div className="ts-heading"><div><small>VERIFIED TIKORA ASSETS</small><h1>Sound Library</h1><p>Browse the existing authenticated TIKORA audio catalogue, including instrument and Jamaican/Caribbean sound categories.</p></div></div>{AudioLibraryComponent && session ? <AudioLibraryComponent session={session} /> : <div className="ts-empty"><strong>Sound library requires your TIKORA session</strong><p>Sign in to browse verified audio assets and previews.</p></div>}</section>}
-    {workspace === 'learn' && <section className="ts-panel"><div className="ts-heading"><div><small>LEARNING</small><h1>TIKORA Studio Courses</h1><p>Continue structured learning through TIKORA Academy. Studio-specific course modules can be added to the Academy curriculum.</p></div><button type="button" onClick={onOpenAcademy}>Open TIKORA Academy</button></div><div className="ts-courses">{['Recording fundamentals', 'Music theory & composition', 'Beat-making & rhythm', 'Vocal production', 'Mixing & signal flow', 'Mastering & loudness', 'Music-video editing', 'Artwork & release preparation'].map((name, i) => <article key={name}><small>COURSE {String(i + 1).padStart(2, '0')}</small><strong>{name}</strong><span>Curriculum entry point · lesson content delivered through TIKORA Academy.</span></article>)}</div></section>}
+    {workspace === 'learn' && <section className="ts-panel"><div className="ts-heading"><div><small>LEARNING</small><h1>TIKORA Studio Courses</h1><p>Original guided lessons for recording, composition, production, mixing, mastering and release delivery. Progress is saved locally in this browser.</p></div>{onOpenAcademy && <button type="button" onClick={onOpenAcademy}>Open TIKORA Academy</button>}</div><div className="ts-course-layout"><aside className="ts-course-list">{STUDIO_COURSES.map((course, index) => { const done = course.lessons.filter((_, lessonIndex) => completedLessons.includes(course.id + ':' + lessonIndex)).length; return <button type="button" key={course.id} className={selectedCourseId === course.id ? 'active' : ''} onClick={() => { setSelectedCourseId(course.id); setSelectedLessonIndex(0) }}><small>COURSE {String(index + 1).padStart(2, '0')} · {course.level}</small><strong>{course.title}</strong><span>{done}/{course.lessons.length} lessons complete</span></button> })}</aside><div className="ts-course-content"><div className="ts-course-intro"><small>{selectedCourse.level} · {selectedCourse.lessons.length} lessons</small><h2>{selectedCourse.title}</h2><p>{selectedCourse.summary}</p></div><div className="ts-course-lesson-nav">{selectedCourse.lessons.map((lesson, index) => <button type="button" key={lesson.title} className={selectedLessonIndex === index ? 'active' : ''} onClick={() => setSelectedLessonIndex(index)}><span>{completedLessons.includes(selectedCourse.id + ':' + index) ? '✓' : String(index + 1).padStart(2, '0')}</span>{lesson.title}</button>)}</div><article className="ts-lesson"><div className="ts-lesson-meta"><small>LESSON {selectedLessonIndex + 1} · {selectedLesson.duration}</small><strong>{selectedLesson.title}</strong></div><h3>Learning objective</h3><p>{selectedLesson.objective}</p><h3>Lesson</h3><ol>{selectedLesson.lesson.map((paragraph, index) => <li key={index}>{paragraph}</li>)}</ol><h3>Practical exercise</h3><p>{selectedLesson.exercise}</p><button type="button" onClick={() => setCompletedLessons(current => current.includes(selectedCourse.id + ':' + selectedLessonIndex) ? current.filter(item => item !== selectedCourse.id + ':' + selectedLessonIndex) : [...current, selectedCourse.id + ':' + selectedLessonIndex])}>{completedLessons.includes(selectedCourse.id + ':' + selectedLessonIndex) ? 'Mark lesson incomplete' : 'Mark lesson complete'}</button>{selectedLessonIndex < selectedCourse.lessons.length - 1 && <button type="button" onClick={() => setSelectedLessonIndex(index => Math.min(selectedCourse.lessons.length - 1, index + 1))}>Next lesson</button>}</article></div></div></section>}
   </main>
 }
