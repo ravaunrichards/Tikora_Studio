@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import './tikora-studio.css'
-import { StudioMidiNote, STUDIO_PITCHES, STUDIO_DRUM_PITCHES, exportStudioMidi, importStudioMidi, scheduleStudioNote } from './midi-engine'
+import { STUDIO_PITCHES, STUDIO_DRUM_PITCHES, exportStudioMidi, importStudioMidi, scheduleStudioNote } from './midi-engine'
+import type { StudioMidiNote } from './midi-engine'
 
 type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
 type SavedProject = { id: string; title: string; artist: string; bpm: number; masterThreshold: number; masterRatio: number; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
