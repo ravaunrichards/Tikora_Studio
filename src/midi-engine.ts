@@ -7,6 +7,15 @@ export type StudioMidiNote = {
   instrument: 'synth' | 'bass' | 'pluck' | 'drums'
 }
 
+export const STUDIO_DRUM_PITCHES = [
+  { note: 51, label: 'Ride' },
+  { note: 49, label: 'Crash' },
+  { note: 46, label: 'Open hat' },
+  { note: 42, label: 'Closed hat' },
+  { note: 38, label: 'Snare' },
+  { note: 36, label: 'Kick' },
+] as const
+
 export const STUDIO_PITCHES = [
   { note: 71, label: 'B4' }, { note: 70, label: 'A♯4' }, { note: 69, label: 'A4' },
   { note: 68, label: 'G♯4' }, { note: 67, label: 'G4' }, { note: 66, label: 'F♯4' },
@@ -48,7 +57,7 @@ export function exportStudioMidi(notes: StudioMidiNote[], bpm: number, name: str
   track.push(0, 0xff, 0x2f, 0)
   const header = [...ascii('MThd'), ...u32(6), ...u16(0), ...u16(1), ...u16(ppq)]
   const body = [...ascii('MTrk'), ...u32(track.length), ...track]
-  return new Blob([new Uint8Array([...header, ...body])], { type: 'audio/midi' })
+  return new Blob([new Uint8Array([...header, ...body]).buffer], { type: 'audio/midi' })
 }
 
 export function scheduleStudioNote(
