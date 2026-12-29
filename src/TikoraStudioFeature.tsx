@@ -1,0 +1,224 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import './tikora-studio.css'
+
+type Track = { id: string; name: string; source: string; buffer: AudioBuffer; gain: number; pan: number; muted: boolean; solo: boolean }
+type Workspace = 'music' | 'video' | 'artwork' | 'learn'
+export type TikoraStudioFeatureProps = { userId: string; displayName?: string; onClose?: () => void }
+
+function uid() { return crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random() }
+function wavBlob(buffer: AudioBuffer) {
+  const channels = buffer.numberOfChannels, frames = buffer.length, bytes = 2, size = frames * channels * bytes
+  const data = new ArrayBuffer(44 + size), view = new DataView(data)
+  const str = (offset: number, value: string) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)) }
+  str(0, 'RIFF'); view.setUint32(4, 36 + size, true); str(8, 'WAVE'); str(12, 'fmt '); view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true); view.setUint16(22, channels, true); view.setUint32(24, buffer.sampleRate, true)
+  view.setUint32(28, buffer.sampleRate * channels * bytes, true); view.setUint16(32, channels * bytes, true); view.setUint16(34, 16, true)
+  str(36, 'data'); view.setUint32(40, size, true)
+  const source = Array.from({ length: channels }, (_, channel) => buffer.getChannelData(channel)); let at = 44
+  for (let frame = 0; frame < frames; frame++) for (let channel = 0; channel < channels; channel++) {
+    const sample = Math.max(-1, Math.min(1, source[channel][frame])); view.setInt16(at, sample < 0 ? sample * 32768 : sample * 32767, true); at += 2
+  }
+  return new Blob([data], { type: 'audio/wav' })
+}
+async function saveFile(blob: Blob, name: string) {
+  const picker = (window as Window & { showSaveFilePicker?: (options: unknown) => Promise<{ createWritable: () => Promise<{ write: (value: Blob) => Promise<void>; close: () => Promise<void> }> }> }).showSaveFilePicker
+  if (picker) {
+    const handle = await picker({ suggestedName: name }), writer = await handle.createWritable()
+    await writer.write(blob); await writer.close(); return
+  }
+  const url = URL.createObjectURL(blob), anchor = document.createElement('a')
+  anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1200)
+}
+
+export default function TikoraStudioFeature({ userId, displayName = 'TIKORA creator', onClose }: TikoraStudioFeatureProps) {
+  const [workspace, setWorkspace] = useState<Workspace>('music')
+  const [title, setTitle] = useState('Untitled production')
+  const [artist, setArtist] = useState(displayName)
+  const [bpm, setBpm] = useState(100)
+  const [tracks, setTracks] = useState<Track[]>([])
+  const [playing, setPlaying] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const [position, setPosition] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('Import audio or record a take to begin.')
+  const [videoUrl, setVideoUrl] = useState('')
+  const [videoTitle, setVideoTitle] = useState('')
+  const [videoDuration, setVideoDuration] = useState(0)
+  const [inPoint, setInPoint] = useState(0)
+  const [outPoint, setOutPoint] = useState(0)
+  const [rendering, setRendering] = useState(false)
+  const context = useRef<AudioContext | null>(null)
+  const sources = useRef<AudioBufferSourceNode[]>([])
+  const startAt = useRef(0)
+  const offset = useRef(0)
+  const mediaRecorder = useRef<MediaRecorder | null>(null)
+  const mediaStream = useRef<MediaStream | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const frameRef = useRef<number | null>(null)
+  const duration = useMemo(() => tracks.reduce((max, track) => Math.max(max, track.buffer.duration), 0), [tracks])
+  const audible = useMemo(() => tracks.some(track => track.solo) ? tracks.filter(track => track.solo && !track.muted) : tracks.filter(track => !track.muted), [tracks])
+  const getAudioContext = useCallback(() => { if (!context.current) context.current = new AudioContext(); return context.current }, [])
+
+  useEffect(() => () => {
+    sources.current.forEach(source => { try { source.stop() } catch { /* already stopped */ } })
+    mediaStream.current?.getTracks().forEach(track => track.stop())
+    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+    if (videoUrl) URL.revokeObjectURL(videoUrl)
+    void context.current?.close()
+  }, [videoUrl])
+
+  const importAudio = async (files: FileList | File[]) => {
+    const ctx = getAudioContext(), accepted = Array.from(files).filter(file => file.type.startsWith('audio/'))
+    if (!accepted.length) { setNotice('Choose a browser-decodable audio file.'); return }
+    setBusy(true)
+    try {
+      const added: Track[] = []
+      for (const file of accepted) {
+        const buffer = await ctx.decodeAudioData(await file.arrayBuffer())
+        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, buffer, gain: 0.85, pan: 0, muted: false, solo: false })
+      }
+      setTracks(current => [...current, ...added]); setNotice('Imported ' + added.length + ' audio track(s).')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Audio import failed.') }
+    finally { setBusy(false) }
+  }
+
+  const stop = (reset = false) => {
+    sources.current.forEach(source => { try { source.stop() } catch { /* stopped */ } }); sources.current = []
+    if (context.current && playing) offset.current = Math.max(0, context.current.currentTime - startAt.current)
+    if (reset) offset.current = 0
+    setPosition(offset.current); setPlaying(false)
+  }
+  const play = async () => {
+    if (!tracks.length) { setNotice('Import or record audio before playback.'); return }
+    const ctx = getAudioContext(); await ctx.resume()
+    const at = Math.min(offset.current, Math.max(0, duration - 0.01)), active: AudioBufferSourceNode[] = []
+    for (const track of audible) {
+      if (at >= track.buffer.duration) continue
+      const source = ctx.createBufferSource(), gain = ctx.createGain(), pan = ctx.createStereoPanner()
+      source.buffer = track.buffer; gain.gain.value = track.gain; pan.pan.value = track.pan
+      source.connect(gain).connect(pan).connect(ctx.destination); source.start(0, at); active.push(source)
+    }
+    if (!active.length) { setNotice('No audible tracks at this playhead.'); return }
+    sources.current = active; startAt.current = ctx.currentTime - at; offset.current = at; setPlaying(true); setNotice('Playback running.')
+    active[active.length - 1].onended = () => { sources.current = []; offset.current = 0; setPosition(0); setPlaying(false) }
+  }
+  useEffect(() => {
+    if (!playing) return
+    let raf = 0
+    const tick = () => { if (context.current) setPosition(Math.min(duration, Math.max(0, context.current.currentTime - startAt.current))); raf = requestAnimationFrame(tick) }
+    raf = requestAnimationFrame(tick); return () => cancelAnimationFrame(raf)
+  }, [playing, duration])
+
+  const record = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { setNotice('Microphone recording is not supported in this browser.'); return }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type))
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined), chunks: BlobPart[] = []
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
+      recorder.onerror = () => setNotice('The microphone recorder reported an error.')
+      recorder.onstop = async () => {
+        try {
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), buffer = await getAudioContext().decodeAudioData(await blob.arrayBuffer())
+          setTracks(current => [...current, { id: uid(), name: 'Vocal take ' + (current.length + 1), source: 'microphone recording', buffer, gain: 1, pan: 0, muted: false, solo: false }])
+          setNotice('Recording added as a new audio track.')
+        } catch (error) { setNotice(error instanceof Error ? error.message : 'Recording could not be decoded.') }
+        finally { stream.getTracks().forEach(track => track.stop()); mediaStream.current = null }
+      }
+      mediaRecorder.current = recorder; mediaStream.current = stream; recorder.start(250); setRecording(true); setNotice('Recording from microphone.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Microphone permission failed.') }
+  }
+  const stopRecord = () => { if (mediaRecorder.current?.state !== 'inactive') mediaRecorder.current?.stop(); setRecording(false) }
+
+  const exportMix = async () => {
+    if (!tracks.length) return
+    setBusy(true)
+    try {
+      const offline = new OfflineAudioContext(2, Math.max(1, Math.ceil(duration * 48000)), 48000)
+      for (const track of audible) {
+        const source = offline.createBufferSource(), gain = offline.createGain(), pan = offline.createStereoPanner()
+        source.buffer = track.buffer; gain.gain.value = track.gain; pan.pan.value = track.pan
+        source.connect(gain).connect(pan).connect(offline.destination); source.start(0)
+      }
+      await saveFile(wavBlob(await offline.startRendering()), (title || 'tikora-project') + '-mix.wav')
+      setNotice('Exported stereo 16-bit PCM WAV at 48 kHz.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'WAV export failed.') }
+    finally { setBusy(false) }
+  }
+  const updateTrack = (id: string, patch: Partial<Track>) => setTracks(current => current.map(track => track.id === id ? { ...track, ...patch } : track))
+  const time = (value: number) => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(Math.floor(value % 60)).padStart(2, '0')
+
+  const loadVideo = (file?: File) => {
+    if (!file || !file.type.startsWith('video/')) return
+    if (videoUrl) URL.revokeObjectURL(videoUrl)
+    setVideoUrl(URL.createObjectURL(file)); setVideoTitle(file.name.replace(/\.[^.]+$/, '')); setInPoint(0); setOutPoint(0)
+  }
+  const captureThumbnail = async () => {
+    const video = videoRef.current, canvas = canvasRef.current
+    if (!video || !canvas || !video.videoWidth) return
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight
+    const ctx = canvas.getContext('2d'); if (!ctx) return
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const band = Math.max(70, canvas.height * 0.16); ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(0, canvas.height - band, canvas.width, band)
+    ctx.fillStyle = '#fff'; ctx.font = 'bold ' + Math.max(24, canvas.width * 0.045) + 'px system-ui'
+    ctx.fillText(videoTitle.slice(0, 55), canvas.width * 0.04, canvas.height - band * 0.3, canvas.width * 0.92)
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('PNG encoding failed')), 'image/png'))
+    await saveFile(blob, (videoTitle || 'music-video') + '-thumbnail.png')
+  }
+  const renderVideo = async () => {
+    const video = videoRef.current, canvas = canvasRef.current
+    if (!video || !canvas || !videoUrl) return
+    const mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(type => MediaRecorder.isTypeSupported(type))
+    if (!canvas.captureStream || !mime) { setNotice('A supported WebM video encoder is unavailable.'); return }
+    setRendering(true)
+    try {
+      canvas.width = video.videoWidth || 1280; canvas.height = video.videoHeight || 720
+      const ctx = canvas.getContext('2d'); if (!ctx) throw new Error('Canvas rendering is unavailable.')
+      const stream = canvas.captureStream(30), audioCapture = (video as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream?.()
+      audioCapture?.getAudioTracks().forEach(track => stream.addTrack(track))
+      const chunks: BlobPart[] = [], recorder = new MediaRecorder(stream, { mimeType: mime })
+      const finished = new Promise<Blob>((resolve, reject) => {
+        recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
+        recorder.onerror = () => reject(new Error('Video encoder failed.'))
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType }))
+      })
+      const start = Math.max(0, inPoint), end = outPoint > start ? Math.min(outPoint, video.duration) : video.duration
+      if (!(end > start)) throw new Error('Set a valid video in/out range.')
+      video.currentTime = start
+      await new Promise<void>(resolve => video.addEventListener('seeked', () => resolve(), { once: true }))
+      await video.play(); recorder.start(400)
+      const draw = () => {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+        const band = Math.max(60, canvas.height * 0.14); ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.fillRect(0, canvas.height - band, canvas.width, band)
+        ctx.fillStyle = '#fff'; ctx.font = 'bold ' + Math.max(22, canvas.width * 0.035) + 'px system-ui'
+        ctx.fillText(videoTitle.slice(0, 60), canvas.width * 0.04, canvas.height - band * 0.3, canvas.width * 0.92)
+        if (video.currentTime >= end || video.paused) { video.pause(); recorder.stop(); return }
+        frameRef.current = requestAnimationFrame(draw)
+      }
+      frameRef.current = requestAnimationFrame(draw)
+      await saveFile(await finished, (videoTitle || 'tikora-music-video') + '.webm')
+      setNotice('Rendered video exported as WebM. Codec and quality depend on this browser.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Video render failed.') }
+    finally { if (frameRef.current !== null) cancelAnimationFrame(frameRef.current); setRendering(false); video.pause() }
+  }
+
+  return <main className="tikora-studio" data-tikora-studio-user={userId}>
+    <header className="ts-header"><div className="ts-brand"><span className="ts-mark">T</span><div><strong>TIKORA Studio</strong><small>Professional music & media production</small></div></div><div className="ts-header-actions"><span>Signed in as {displayName}</span>{onClose && <button type="button" onClick={onClose}>Close Studio</button>}</div></header>
+    <nav className="ts-tabs" aria-label="Studio workspaces">{([['music', 'Music Production'], ['video', 'Music Video'], ['artwork', 'Artwork & Thumbnails'], ['learn', 'Courses']] as [Workspace, string][]).map(([id, label]) => <button key={id} type="button" className={workspace === id ? 'active' : ''} onClick={() => setWorkspace(id)}>{label}</button>)}</nav>
+    {workspace === 'music' && <section className="ts-panel">
+      <div className="ts-project"><label>Song title<input value={title} onChange={event => setTitle(event.target.value)} /></label><label>Artist<input value={artist} onChange={event => setArtist(event.target.value)} /></label><label>BPM<input type="number" min="30" max="300" value={bpm} onChange={event => setBpm(Math.max(30, Math.min(300, Number(event.target.value) || 100)))} /></label></div>
+      <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={!tracks.length || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
+      <div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
+      {tracks.length === 0 ? <div className="ts-empty"><strong>Your recording session starts here</strong><p>Import audio tracks or record a microphone take. Browser-supported WAV, MP3, FLAC, AAC and other decodable formats can be used.</p></div> : tracks.map((track, index) => <article className="ts-track" key={track.id}>
+        <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · {time(track.buffer.duration)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label></div>
+        <div className="ts-wave">{Array.from({ length: 96 }, (_, i) => { const data = track.buffer.getChannelData(0), start = Math.floor(i / 96 * data.length), end = Math.max(start + 1, Math.floor((i + 1) / 96 * data.length)); let peak = 0; for (let j = start; j < end; j += Math.max(1, Math.floor((end - start) / 20))) peak = Math.max(peak, Math.abs(data[j] || 0)); return <i key={i} style={{ height: Math.max(4, peak * 92) + '%' }} /> })}<b style={{ left: (duration ? position / duration * 100 : 0) + '%' }} /></div>
+      </article>)}
+      <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/mute/solo, microphone capture and 48 kHz 16-bit PCM WAV mixdown. BPM is project metadata; tempo-aware stretching, MIDI sequencing, virtual instruments, plugin hosting, hardware routing and advanced mastering are not yet implemented.</aside>
+    </section>}
+    {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Import a video, preview it, set trim points, add a title overlay, capture a thumbnail and render WebM where supported.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label></div>
+      {videoUrl ? <><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={event => { setVideoDuration(event.currentTarget.duration); setOutPoint(event.currentTarget.duration) }} /><div className="ts-project"><label>Video title<input value={videoTitle} onChange={event => setVideoTitle(event.target.value)} /></label><label>In point (seconds)<input type="number" min="0" max={videoDuration} step=".1" value={inPoint} onChange={event => setInPoint(Number(event.target.value))} /></label><label>Out point (seconds)<input type="number" min={inPoint} max={videoDuration} step=".1" value={outPoint} onChange={event => setOutPoint(Number(event.target.value))} /></label></div><div className="ts-transport"><button type="button" onClick={() => void captureThumbnail()}>Capture thumbnail PNG</button><button type="button" disabled={rendering} onClick={() => void renderVideo()}>{rendering ? 'Rendering…' : 'Render WebM video'}</button></div></> : <div className="ts-empty"><strong>Start a separate music-video project</strong><p>Import a local video to begin. This video timeline is independent of the audio production session.</p></div>}<canvas ref={canvasRef} className="ts-hidden-canvas" /></section>}
+    {workspace === 'artwork' && <section className="ts-panel"><div className="ts-heading"><div><small>RELEASE ASSETS</small><h1>Artwork & Thumbnails</h1><p>Capture a source-frame thumbnail from Music Video Studio. A layered album-cover editor is not yet implemented.</p></div></div><div className="ts-empty"><strong>Artwork workspace</strong><p>Thumbnail capture is available from the video workspace. Album artwork layers, advanced typography and design templates remain unimplemented.</p><button type="button" onClick={() => setWorkspace('video')}>Open Music Video Studio</button></div></section>}
+    {workspace === 'learn' && <section className="ts-panel"><div className="ts-heading"><div><small>LEARNING</small><h1>TIKORA Studio Courses</h1><p>Learning catalogue foundation.</p></div></div><div className="ts-courses">{['Recording fundamentals', 'Music theory & composition', 'Beat-making & rhythm', 'Vocal production', 'Mixing & signal flow', 'Mastering & loudness', 'Music-video editing', 'Artwork & release preparation'].map((name, i) => <article key={name}><small>COURSE {String(i + 1).padStart(2, '0')}</small><strong>{name}</strong><span>Course lessons are not connected yet.</span></article>)}</div></section>}
+  </main>
+}
