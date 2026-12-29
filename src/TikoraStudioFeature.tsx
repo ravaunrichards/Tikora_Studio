@@ -32,6 +32,22 @@ function wavBlob(buffer: AudioBuffer) {
   }
   return new Blob([data], { type: 'audio/wav' })
 }
+function blobToDataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error ?? new Error('Could not package source media.'))
+    reader.readAsDataURL(blob)
+  })
+}
+function dataUrlToBlob(value: string) {
+  const match = /^data:([^;,]+)?;base64,(.*)$/.exec(value)
+  if (!match) throw new Error('Project media data is malformed.')
+  const binary = atob(match[2])
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return new Blob([bytes.buffer], { type: match[1] || 'application/octet-stream' })
+}
 async function saveFile(blob: Blob, name: string) {
   const picker = (window as Window & { showSaveFilePicker?: (options: unknown) => Promise<{ createWritable: () => Promise<{ write: (value: Blob) => Promise<void>; close: () => Promise<void> }> }> }).showSaveFilePicker
   if (picker) {
@@ -226,6 +242,43 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     try { localStorage.setItem('tikora-studio-course-progress:' + userId, JSON.stringify(completedLessons)) }
     catch { /* course progress remains available for this session */ }
   }, [completedLessons, userId])
+  const exportProjectBundle = async () => {
+    try {
+      const payload = {
+        format: 'tikora-studio-project', version: 1, title, artist, bpm, masterThreshold, masterRatio,
+        midiNotes, midiInstrument,
+        tracks: await Promise.all(tracks.map(async ({ buffer: _buffer, sourceBlob, ...track }) => ({
+          ...track, sourceDataUrl: await blobToDataUrl(sourceBlob),
+        }))),
+        exportedAt: new Date().toISOString(),
+      }
+      await saveFile(new Blob([JSON.stringify(payload)], { type: 'application/json' }), (title || 'tikora-session') + '.tikora-studio.json')
+      setNotice('Portable TIKORA Studio project bundle exported with audio sources and MIDI data.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Project bundle export failed.') }
+  }
+  const importProjectBundle = async (file?: File) => {
+    if (!file) return
+    setBusy(true)
+    try {
+      const payload = JSON.parse(await file.text())
+      if (payload.format !== 'tikora-studio-project' || payload.version !== 1 || !Array.isArray(payload.tracks) || !Array.isArray(payload.midiNotes)) throw new Error('This is not a supported TIKORA Studio project bundle.')
+      const ctx = getAudioContext(), restored: Track[] = []
+      for (const item of payload.tracks) {
+        if (typeof item.sourceDataUrl !== 'string' || typeof item.name !== 'string') throw new Error('The project contains an invalid audio track.')
+        const sourceBlob = dataUrlToBlob(item.sourceDataUrl)
+        const buffer = await ctx.decodeAudioData(await sourceBlob.arrayBuffer())
+        const { sourceDataUrl: _sourceDataUrl, ...track } = item
+        restored.push({ ...track, sourceBlob, buffer })
+      }
+      stop(true); setTracks(restored); setMidiNotes(payload.midiNotes); setMidiInstrument(payload.midiInstrument || 'synth')
+      setTitle(String(payload.title || 'Imported production')); setArtist(String(payload.artist || displayName))
+      setBpm(Math.max(30, Math.min(300, Number(payload.bpm) || 100)))
+      setMasterThreshold(Number(payload.masterThreshold) || -10); setMasterRatio(Number(payload.masterRatio) || 4)
+      setCurrentProjectId(null); setSelectedProjectId('')
+      setNotice('Imported project bundle with ' + restored.length + ' audio tracks and ' + payload.midiNotes.length + ' MIDI notes. Save locally to keep a browser copy.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Project bundle import failed.') }
+    finally { setBusy(false) }
+  }
   const saveProjectLocally = async () => {
     try {
       const db = await openStudioDatabase()
@@ -356,7 +409,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     <nav className="ts-tabs" aria-label="Studio workspaces">{([['music', 'Music Production'], ['video', 'Music Video'], ['artwork', 'Artwork & Thumbnails'], ['sounds', 'Sound Library'], ['learn', 'Courses']] as [Workspace, string][]).map(([id, label]) => <button key={id} type="button" className={workspace === id ? 'active' : ''} onClick={() => setWorkspace(id)}>{label}</button>)}</nav>
     {workspace === 'music' && <section className="ts-panel">
       <div className="ts-project"><label>Song title<input value={title} onChange={event => setTitle(event.target.value)} /></label><label>Artist<input value={artist} onChange={event => setArtist(event.target.value)} /></label><label>BPM<input type="number" min="30" max="300" value={bpm} onChange={event => setBpm(Math.max(30, Math.min(300, Number(event.target.value) || 100)))} /></label></div>
-      <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={(!tracks.length && !midiNotes.length) || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><button type="button" onClick={() => void exportMidi()} disabled={!midiNotes.length}>Export MIDI</button><label className="ts-upload">Import MIDI<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={event => { void importMidi(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><button type="button" onClick={() => void saveProjectLocally()}>Save project locally</button><select aria-label="Saved local projects" value={selectedProjectId} onChange={event => setSelectedProjectId(event.target.value)}><option value="">Saved projects ({savedProjects.length})</option>{savedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {new Date(project.updatedAt).toLocaleString()}</option>)}</select><button type="button" onClick={() => void loadProjectLocally()} disabled={!selectedProjectId}>Open project</button><button type="button" onClick={() => void deleteProjectLocally()} disabled={!selectedProjectId}>Delete saved</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
+      <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={(!tracks.length && !midiNotes.length) || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><button type="button" onClick={() => void exportMidi()} disabled={!midiNotes.length}>Export MIDI</button><label className="ts-upload">Import MIDI<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={event => { void importMidi(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><button type="button" onClick={() => void saveProjectLocally()}>Save project locally</button><button type="button" onClick={() => void exportProjectBundle()} disabled={busy}>Export project bundle</button><label className="ts-upload">Import project<input type="file" accept=".json,application/json" onChange={event => { void importProjectBundle(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><select aria-label="Saved local projects" value={selectedProjectId} onChange={event => setSelectedProjectId(event.target.value)}><option value="">Saved projects ({savedProjects.length})</option>{savedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {new Date(project.updatedAt).toLocaleString()}</option>)}</select><button type="button" onClick={() => void loadProjectLocally()} disabled={!selectedProjectId}>Open project</button><button type="button" onClick={() => void deleteProjectLocally()} disabled={!selectedProjectId}>Delete saved</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
       <section className="ts-midi"><div className="ts-midi-heading"><div><strong>MIDI PIANO ROLL & STEP SEQUENCER</strong><small>16-step bar · chromatic pitches / GM drum map · saved with this project</small></div><label>Instrument<select value={midiInstrument} onChange={event => setMidiInstrument(event.target.value as StudioMidiNote['instrument'])}><option value="synth">Synth lead</option><option value="bass">Bass</option><option value="pluck">Plucked keys</option><option value="drums">Electronic drums</option></select></label><button type="button" onClick={() => setMidiNotes([])} disabled={!midiNotes.length}>Clear MIDI</button></div><div className="ts-piano-roll"><div className="ts-piano-labels">{visiblePitches.map(pitch => <span key={pitch.note}>{pitch.label}</span>)}</div><div className="ts-piano-grid">{visiblePitches.map(pitch => <div className="ts-piano-row" key={pitch.note}>{Array.from({ length: 16 }, (_, step) => <button key={step} type="button" aria-label={'Toggle ' + pitch.label + ' step ' + (step + 1)} aria-pressed={midiNotes.some(note => note.pitch === pitch.note && note.startBeat === step * 0.25 && note.instrument === midiInstrument)} className={midiNotes.some(note => note.pitch === pitch.note && note.startBeat === step * 0.25 && note.instrument === midiInstrument) ? 'on' : ''} onClick={() => toggleMidiStep(pitch.note, step)} />)}</div>)}</div></div><p>{midiNotes.length} notes · 1 bar · tempo follows {bpm} BPM. Select a cell to add or remove a note.</p></section>
       <div className="ts-master"><strong>MASTER BUS</strong><label>Compressor threshold <input type="range" min="-36" max="0" step="1" value={masterThreshold} onChange={event => setMasterThreshold(Number(event.target.value))} /> {masterThreshold} dB</label><label>Ratio <input type="range" min="1" max="12" step=".5" value={masterRatio} onChange={event => setMasterRatio(Number(event.target.value))} /> {masterRatio}:1</label></div><div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
       {tracks.length === 0 && midiNotes.length === 0 ? <div className="ts-empty"><strong>Your recording session starts here</strong><p>Import audio tracks or record a microphone take. Browser-supported WAV, MP3, FLAC, AAC and other decodable formats can be used.</p></div> : tracks.map((track, index) => <article className="ts-track" key={track.id}>
