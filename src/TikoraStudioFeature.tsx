@@ -333,7 +333,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const exportProjectBundle = async () => {
     try {
       const payload = {
-        format: 'tikora-studio-project', version: 1, title, artist, bpm, lyrics, masterThreshold, masterRatio, masterReverb, masterDelay,
+        format: 'tikora-studio-project', version: 1, title, artist, bpm, lyrics, masterThreshold, masterRatio, masterReverb, masterDelay, wavBitDepth, exportSampleRate,
         midiNotes, midiInstrument,
         tracks: await Promise.all(tracks.map(async ({ buffer: _buffer, sourceBlob, ...track }) => ({
           ...track, sourceDataUrl: await blobToDataUrl(sourceBlob),
@@ -380,7 +380,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const saveProjectLocally = async () => {
     try {
       const db = await openStudioDatabase()
-      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, lyrics, masterThreshold, masterRatio, masterReverb, masterDelay, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), midiNotes, midiInstrument, updatedAt: new Date().toISOString() }
+      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, lyrics, masterThreshold, masterRatio, masterReverb, masterDelay, wavBitDepth, exportSampleRate, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), midiNotes, midiInstrument, updatedAt: new Date().toISOString() }
       await new Promise<void>((resolve, reject) => {
         const transaction = db.transaction('projects', 'readwrite')
         transaction.objectStore('projects').put(project)
