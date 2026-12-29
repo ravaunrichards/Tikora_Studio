@@ -354,6 +354,12 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
         videoSourcePath = 'Video/Source/' + videoName
         entries.push({ path: videoSourcePath, data: new Uint8Array(await videoFile.arrayBuffer()) })
       }
+      let videoSoundtrackPath: string | null = null
+      if (videoMusicFile) {
+        const soundtrackName = videoMusicFile.name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120)
+        videoSoundtrackPath = 'Video/Soundtrack/' + soundtrackName
+        entries.push({ path: videoSoundtrackPath, data: new Uint8Array(await videoMusicFile.arrayBuffer()) })
+      }
       const artworkPaths: string[] = []
       for (let index = 0; index < artworkFiles.length; index++) {
         const file = artworkFiles[index]
@@ -372,9 +378,9 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
         lyricsPath = 'Lyrics/' + (title || 'song') + '-lyrics.txt'
         entries.push({ path: lyricsPath, data: new TextEncoder().encode(lyrics) })
       }
-      const manifest = { format: 'tikora-studio-project', version: 1, title, artist, bpm, masterThreshold, masterRatio, masterReverb, masterDelay, wavBitDepth, exportSampleRate, midiInstrument, tracks: trackManifest, midiPath, lyricsPath, videoSourcePath, artworkPaths, exportedAt: new Date().toISOString() }
+      const manifest = { format: 'tikora-studio-project', version: 1, title, artist, bpm, masterThreshold, masterRatio, masterReverb, masterDelay, wavBitDepth, exportSampleRate, midiInstrument, tracks: trackManifest, midiPath, lyricsPath, videoSourcePath, videoSoundtrackPath, artworkPaths, exportedAt: new Date().toISOString() }
       entries.unshift({ path: 'Session/project.json', data: new TextEncoder().encode(JSON.stringify(manifest, null, 2)) })
-      entries.unshift({ path: 'README.txt', data: new TextEncoder().encode('TIKORA Studio project archive\n\nSession/project.json contains the session metadata and track routing. Audio/Originals contains the imported source media. Video/Source contains the imported video. Artwork/Source contains source artwork. MIDI contains the Standard MIDI arrangement. Lyrics contains the song text.\n\nOpen the project JSON and re-import source files into TIKORA Studio if you need to reconstruct the session on another device. The archive is a portable interchange package, not a native Pro Tools, FL Studio or Cubase session.') })
+      entries.unshift({ path: 'README.txt', data: new TextEncoder().encode('TIKORA Studio project archive\n\nSession/project.json contains the session metadata and track routing. Audio/Originals contains the imported source media. Video/Source contains the imported video and Video/Soundtrack contains the selected music-video audio. Artwork/Source contains source artwork. MIDI contains the Standard MIDI arrangement. Lyrics contains the song text.\n\nOpen the project JSON and re-import source files into TIKORA Studio if you need to reconstruct the session on another device. The archive is a portable interchange package, not a native Pro Tools, FL Studio or Cubase session.') })
       await saveFile(createStudioZip(entries), (title || 'tikora-session') + '.tikora-studio.zip')
       setNotice('Structured project archive exported with session metadata, source audio, MIDI and lyrics.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Project archive export failed.') }
