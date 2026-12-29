@@ -5,7 +5,7 @@ import type { StudioMidiNote } from './midi-engine'
 import { STUDIO_COURSES } from './course-catalog'
 
 type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
-type SavedProject = { id: string; title: string; artist: string; bpm: number; masterThreshold: number; masterRatio: number; masterReverb?: number; masterDelay?: number; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
+type SavedProject = { id: string; title: string; artist: string; bpm: number; lyrics?: string; masterThreshold: number; masterRatio: number; masterReverb?: number; masterDelay?: number; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
 function openStudioDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('tikora-studio-local-projects', 1)
@@ -14,7 +14,7 @@ function openStudioDatabase() {
     request.onerror = () => reject(request.error ?? new Error('Could not open local Studio project storage.'))
   })
 }
-type Workspace = 'music' | 'video' | 'artwork' | 'sounds' | 'learn'
+type Workspace = 'music' | 'lyrics' | 'video' | 'artwork' | 'sounds' | 'learn'
 export type TikoraStudioFeatureProps = { userId: string; displayName?: string; onClose?: () => void; VideoEditorComponent?: ComponentType<{ sourceFile: File | null; onExport: (file: File) => void; onNotice: (message: string) => void }>; ArtworkEditorComponent?: ComponentType<{ files: File[]; onExport: (index: number, file: File) => void; onNotice: (message: string) => void }>; AudioLibraryComponent?: ComponentType<{ session: any }>; session?: any; onOpenAcademy?: () => void }
 
 function uid() { return crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random() }
@@ -103,6 +103,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
 
   const [title, setTitle] = useState('Untitled production')
   const [artist, setArtist] = useState(displayName)
+  const [lyrics, setLyrics] = useState('')
   const [bpm, setBpm] = useState(100)
   const [masterThreshold, setMasterThreshold] = useState(-10)
   const [masterRatio, setMasterRatio] = useState(4)
@@ -315,7 +316,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
         })
       }
       stop(true); setTracks(restored); setMidiNotes(safeNotes); setMidiInstrument(validInstruments.includes(payload.midiInstrument) ? payload.midiInstrument : 'synth')
-      setTitle(String(payload.title || 'Imported production')); setArtist(String(payload.artist || displayName))
+      setTitle(String(payload.title || 'Imported production')); setArtist(String(payload.artist || displayName)); setLyrics(String(payload.lyrics || ''))
       setBpm(Math.max(30, Math.min(300, Number(payload.bpm) || 100)))
       setMasterThreshold(Number(payload.masterThreshold) || -10); setMasterRatio(Number(payload.masterRatio) || 4); setMasterReverb(Number(payload.masterReverb) || 0); setMasterDelay(Number(payload.masterDelay) || 0)
       setCurrentProjectId(null); setSelectedProjectId('')
@@ -326,7 +327,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const saveProjectLocally = async () => {
     try {
       const db = await openStudioDatabase()
-      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, masterThreshold, masterRatio, masterReverb, masterDelay, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), midiNotes, midiInstrument, updatedAt: new Date().toISOString() }
+      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, lyrics, masterThreshold, masterRatio, masterReverb, masterDelay, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), midiNotes, midiInstrument, updatedAt: new Date().toISOString() }
       await new Promise<void>((resolve, reject) => {
         const transaction = db.transaction('projects', 'readwrite')
         transaction.objectStore('projects').put(project)
@@ -351,7 +352,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       if (!project) throw new Error('The selected local project was not found.')
       const ctx = getAudioContext(), restored: Track[] = []
       for (const track of project.tracks) restored.push({ ...track, buffer: await ctx.decodeAudioData(await track.sourceBlob.arrayBuffer()) })
-      stop(true); setTracks(restored); setMidiNotes(project.midiNotes ?? []); setMidiInstrument(project.midiInstrument ?? 'synth'); setTitle(project.title); setArtist(project.artist); setBpm(project.bpm)
+      stop(true); setTracks(restored); setMidiNotes(project.midiNotes ?? []); setMidiInstrument(project.midiInstrument ?? 'synth'); setTitle(project.title); setArtist(project.artist); setLyrics(project.lyrics ?? ''); setBpm(project.bpm)
       setMasterThreshold(project.masterThreshold); setMasterRatio(project.masterRatio); setMasterReverb(project.masterReverb ?? 0.15); setMasterDelay(project.masterDelay ?? 0.08); setCurrentProjectId(project.id)
       setNotice('Loaded ' + project.title + ' from this browser.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not reopen this project.') }
@@ -462,6 +463,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       </article>)}
       <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/3-band EQ/mute/solo, master-bus compression, master reverb and delay sends, output limiting, microphone capture, a 16-step MIDI piano roll, four built-in oscillator instruments, standard MIDI export and 48 kHz 16-bit PCM WAV mixdown. Tempo-aware stretching, third-party plugin hosting, native hardware routing, multichannel export and advanced mastering processors are not yet implemented.</aside>
     </section>}
+    {workspace === 'lyrics' && <section className="ts-panel"><div className="ts-heading"><div><small>SONGWRITING WORKSPACE</small><h1>Lyrics & Song Structure</h1><p>Write and organize verses, pre-choruses, hooks, bridges and outros. Lyrics are saved with the Studio project.</p></div><button type="button" onClick={() => void saveFile(new Blob([lyrics], { type: 'text/plain;charset=utf-8' }), (title || 'song') + '-lyrics.txt')}>Export lyrics TXT</button></div><div className="ts-lyric-tools">{['[Intro]','[Verse 1]','[Pre-Chorus]','[Chorus]','[Verse 2]','[Bridge]','[Final Chorus]','[Outro]'].map(section => <button type="button" key={section} onClick={() => setLyrics(current => (current && !current.endsWith('\n') ? current + '\n' : current) + section + '\n')}>{section}</button>)}</div><label className="ts-lyrics-label">Song lyrics<textarea value={lyrics} onChange={event => setLyrics(event.target.value)} rows={22} placeholder="[Verse 1]\nWrite your lyrics here...\n\n[Chorus]\nWrite your hook here..." /></label><div className="ts-lyric-footer"><span>{lyrics.trim() ? lyrics.trim().split(/\s+/).length : 0} words · {lyrics.split('\n').length} lines</span><button type="button" onClick={() => setLyrics('')} disabled={!lyrics}>Clear lyrics</button></div></section>}
     {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Use TIKORA's existing video editor for trim, looks, aspect ratios, templates, transitions, camera capture, voiceover and rendered exports.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label></div>
       {VideoEditorComponent ? <VideoEditorComponent sourceFile={videoFile} onExport={file => { void saveFile(file, file.name); setNotice('Edited video saved to your selected download destination.') }} onNotice={setNotice} /> :
         videoUrl ? <><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={event => { setVideoDuration(event.currentTarget.duration); setOutPoint(event.currentTarget.duration) }} /><div className="ts-project"><label>Video title<input value={videoTitle} onChange={event => setVideoTitle(event.target.value)} /></label><label>In point (seconds)<input type="number" min="0" max={videoDuration} step=".1" value={inPoint} onChange={event => setInPoint(Number(event.target.value))} /></label><label>Out point (seconds)<input type="number" min={inPoint} max={videoDuration} step=".1" value={outPoint} onChange={event => setOutPoint(Number(event.target.value))} /></label></div><div className="ts-transport"><button type="button" onClick={() => void captureThumbnail()}>Capture thumbnail PNG</button><button type="button" disabled={rendering} onClick={() => void renderVideo()}>{rendering ? 'Rendering…' : 'Render WebM video'}</button></div></> : <div className="ts-empty"><strong>Start a separate music-video project</strong><p>Import a local video to begin. This video timeline is independent of the audio production session.</p></div>}
