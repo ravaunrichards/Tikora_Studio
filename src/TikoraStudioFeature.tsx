@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import './tikora-studio.css'
 
-type Track = { id: string; name: string; source: string; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
+type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
+type SavedProject = { id: string; title: string; artist: string; bpm: number; masterThreshold: number; masterRatio: number; tracks: Omit<Track, 'buffer'>[]; updatedAt: string }
+function openStudioDatabase() {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('tikora-studio-local-projects', 1)
+    request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('projects')) request.result.createObjectStore('projects', { keyPath: 'id' }) }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Could not open local Studio project storage.'))
+  })
+}
 type Workspace = 'music' | 'video' | 'artwork' | 'sounds' | 'learn'
 export type TikoraStudioFeatureProps = { userId: string; displayName?: string; onClose?: () => void; VideoEditorComponent?: ComponentType<{ sourceFile: File | null; onExport: (file: File) => void; onNotice: (message: string) => void }>; ArtworkEditorComponent?: ComponentType<{ files: File[]; onExport: (index: number, file: File) => void; onNotice: (message: string) => void }>; AudioLibraryComponent?: ComponentType<{ session: any }>; session?: any; onOpenAcademy?: () => void }
 
@@ -37,6 +46,9 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const [bpm, setBpm] = useState(100)
   const [masterThreshold, setMasterThreshold] = useState(-10)
   const [masterRatio, setMasterRatio] = useState(4)
+  const [savedProjects, setSavedProjects] = useState<SavedProject[]>([])
+  const [currentProjectId, setCurrentProjectId] = useState<string | null>(null)
+  const [selectedProjectId, setSelectedProjectId] = useState('')
   const [tracks, setTracks] = useState<Track[]>([])
   const [playing, setPlaying] = useState(false)
   const [recording, setRecording] = useState(false)
@@ -83,7 +95,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       const added: Track[] = []
       for (const file of accepted) {
         const buffer = await ctx.decodeAudioData(await file.arrayBuffer())
-        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, buffer, gain: 0.85, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false })
+        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, sourceBlob: file, buffer, gain: 0.85, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false })
       }
       setTracks(current => [...current, ...added]); setNotice('Imported ' + added.length + ' audio track(s).')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Audio import failed.') }
@@ -144,7 +156,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       recorder.onstop = async () => {
         try {
           const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), buffer = await getAudioContext().decodeAudioData(await blob.arrayBuffer())
-          setTracks(current => [...current, { id: uid(), name: 'Vocal take ' + (current.length + 1), source: 'microphone recording', buffer, gain: 1, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false }])
+          setTracks(current => [...current, { id: uid(), name: 'Vocal take ' + (current.length + 1), source: 'microphone recording', sourceBlob: blob, buffer, gain: 1, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false }])
           setNotice('Recording added as a new audio track.')
         } catch (error) { setNotice(error instanceof Error ? error.message : 'Recording could not be decoded.') }
         finally { stream.getTracks().forEach(track => track.stop()); mediaStream.current = null }
@@ -175,6 +187,67 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       setNotice('Exported stereo 16-bit PCM WAV at 48 kHz.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'WAV export failed.') }
     finally { setBusy(false) }
+  }
+  const refreshSavedProjects = async () => {
+    try {
+      const db = await openStudioDatabase()
+      const rows = await new Promise<SavedProject[]>((resolve, reject) => {
+        const request = db.transaction('projects', 'readonly').objectStore('projects').getAll()
+        request.onsuccess = () => resolve(request.result as SavedProject[])
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      setSavedProjects(rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)))
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Local project list is unavailable.') }
+  }
+  useEffect(() => { void refreshSavedProjects() }, [])
+  const saveProjectLocally = async () => {
+    try {
+      const db = await openStudioDatabase()
+      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, masterThreshold, masterRatio, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), updatedAt: new Date().toISOString() }
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction('projects', 'readwrite')
+        transaction.objectStore('projects').put(project)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+        transaction.onabort = () => reject(transaction.error ?? new Error('Project save was cancelled.'))
+      })
+      db.close(); setCurrentProjectId(project.id); setSelectedProjectId(project.id); await refreshSavedProjects()
+      setNotice('Project saved in this browser on this device. Export audio separately for external backup.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save this project locally.') }
+  }
+  const loadProjectLocally = async () => {
+    if (!selectedProjectId) return
+    try {
+      const db = await openStudioDatabase()
+      const project = await new Promise<SavedProject | undefined>((resolve, reject) => {
+        const request = db.transaction('projects', 'readonly').objectStore('projects').get(selectedProjectId)
+        request.onsuccess = () => resolve(request.result as SavedProject | undefined)
+        request.onerror = () => reject(request.error)
+      })
+      db.close()
+      if (!project) throw new Error('The selected local project was not found.')
+      const ctx = getAudioContext(), restored: Track[] = []
+      for (const track of project.tracks) restored.push({ ...track, buffer: await ctx.decodeAudioData(await track.sourceBlob.arrayBuffer()) })
+      stop(true); setTracks(restored); setTitle(project.title); setArtist(project.artist); setBpm(project.bpm)
+      setMasterThreshold(project.masterThreshold); setMasterRatio(project.masterRatio); setCurrentProjectId(project.id)
+      setNotice('Loaded ' + project.title + ' from this browser.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not reopen this project.') }
+  }
+  const deleteProjectLocally = async () => {
+    if (!selectedProjectId) return
+    try {
+      const db = await openStudioDatabase()
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction('projects', 'readwrite')
+        transaction.objectStore('projects').delete(selectedProjectId)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+      })
+      db.close()
+      if (currentProjectId === selectedProjectId) setCurrentProjectId(null)
+      setSelectedProjectId(''); await refreshSavedProjects(); setNotice('Deleted the selected local project from this browser.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not delete this local project.') }
   }
   const updateTrack = (id: string, patch: Partial<Track>) => setTracks(current => current.map(track => track.id === id ? { ...track, ...patch } : track))
   const time = (value: number) => String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(Math.floor(value % 60)).padStart(2, '0')
@@ -238,7 +311,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     <nav className="ts-tabs" aria-label="Studio workspaces">{([['music', 'Music Production'], ['video', 'Music Video'], ['artwork', 'Artwork & Thumbnails'], ['sounds', 'Sound Library'], ['learn', 'Courses']] as [Workspace, string][]).map(([id, label]) => <button key={id} type="button" className={workspace === id ? 'active' : ''} onClick={() => setWorkspace(id)}>{label}</button>)}</nav>
     {workspace === 'music' && <section className="ts-panel">
       <div className="ts-project"><label>Song title<input value={title} onChange={event => setTitle(event.target.value)} /></label><label>Artist<input value={artist} onChange={event => setArtist(event.target.value)} /></label><label>BPM<input type="number" min="30" max="300" value={bpm} onChange={event => setBpm(Math.max(30, Math.min(300, Number(event.target.value) || 100)))} /></label></div>
-      <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={!tracks.length || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
+      <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={!tracks.length || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><button type="button" onClick={() => void saveProjectLocally()}>Save project locally</button><select aria-label="Saved local projects" value={selectedProjectId} onChange={event => setSelectedProjectId(event.target.value)}><option value="">Saved projects ({savedProjects.length})</option>{savedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {new Date(project.updatedAt).toLocaleString()}</option>)}</select><button type="button" onClick={() => void loadProjectLocally()} disabled={!selectedProjectId}>Open project</button><button type="button" onClick={() => void deleteProjectLocally()} disabled={!selectedProjectId}>Delete saved</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
       <div className="ts-master"><strong>MASTER BUS</strong><label>Compressor threshold <input type="range" min="-36" max="0" step="1" value={masterThreshold} onChange={event => setMasterThreshold(Number(event.target.value))} /> {masterThreshold} dB</label><label>Ratio <input type="range" min="1" max="12" step=".5" value={masterRatio} onChange={event => setMasterRatio(Number(event.target.value))} /> {masterRatio}:1</label></div><div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
       {tracks.length === 0 ? <div className="ts-empty"><strong>Your recording session starts here</strong><p>Import audio tracks or record a microphone take. Browser-supported WAV, MP3, FLAC, AAC and other decodable formats can be used.</p></div> : tracks.map((track, index) => <article className="ts-track" key={track.id}>
         <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · {time(track.buffer.duration)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label><label>Low EQ<input type="range" min="-12" max="12" step=".5" value={track.low} onChange={event => updateTrack(track.id, { low: Number(event.target.value) })} /></label><label>Mid EQ<input type="range" min="-12" max="12" step=".5" value={track.mid} onChange={event => updateTrack(track.id, { mid: Number(event.target.value) })} /></label><label>High EQ<input type="range" min="-12" max="12" step=".5" value={track.high} onChange={event => updateTrack(track.id, { high: Number(event.target.value) })} /></label></div>
