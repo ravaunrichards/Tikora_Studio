@@ -294,17 +294,27 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     if (!file) return
     setBusy(true)
     try {
+      if (file.size > 512 * 1024 * 1024) throw new Error('Project bundles larger than 512 MB are not supported by this browser workspace.')
       const payload = JSON.parse(await file.text())
-      if (payload.format !== 'tikora-studio-project' || payload.version !== 1 || !Array.isArray(payload.tracks) || !Array.isArray(payload.midiNotes)) throw new Error('This is not a supported TIKORA Studio project bundle.')
+      if (payload.format !== 'tikora-studio-project' || payload.version !== 1 || !Array.isArray(payload.tracks) || payload.tracks.length > 64 || !Array.isArray(payload.midiNotes) || payload.midiNotes.length > 10000) throw new Error('This is not a supported TIKORA Studio project bundle.')
+      const validInstruments = ['synth', 'bass', 'pluck', 'drums']
+      const safeNotes: StudioMidiNote[] = payload.midiNotes.map((note: StudioMidiNote) => {
+        if (!Number.isInteger(note.pitch) || note.pitch < 0 || note.pitch > 127 || !Number.isFinite(note.startBeat) || note.startBeat < 0 || !Number.isFinite(note.durationBeats) || note.durationBeats <= 0 || !Number.isFinite(note.velocity) || note.velocity < 0 || note.velocity > 1 || !validInstruments.includes(note.instrument)) throw new Error('The project contains an invalid MIDI note.')
+        return { ...note, id: String(note.id || uid()) }
+      })
       const ctx = getAudioContext(), restored: Track[] = []
       for (const item of payload.tracks) {
-        if (typeof item.sourceDataUrl !== 'string' || typeof item.name !== 'string') throw new Error('The project contains an invalid audio track.')
+        if (typeof item.sourceDataUrl !== 'string' || typeof item.name !== 'string' || typeof item.source !== 'string') throw new Error('The project contains an invalid audio track.')
         const sourceBlob = dataUrlToBlob(item.sourceDataUrl)
         const buffer = await ctx.decodeAudioData(await sourceBlob.arrayBuffer())
-        const { sourceDataUrl: _sourceDataUrl, ...track } = item
-        restored.push({ ...track, sourceBlob, buffer })
+        restored.push({
+          id: String(item.id || uid()), name: item.name.slice(0, 160), source: item.source.slice(0, 255), sourceBlob, buffer,
+          gain: Math.max(0, Math.min(1.5, Number(item.gain) || 0)), pan: Math.max(-1, Math.min(1, Number(item.pan) || 0)),
+          low: Math.max(-12, Math.min(12, Number(item.low) || 0)), mid: Math.max(-12, Math.min(12, Number(item.mid) || 0)),
+          high: Math.max(-12, Math.min(12, Number(item.high) || 0)), muted: Boolean(item.muted), solo: Boolean(item.solo),
+        })
       }
-      stop(true); setTracks(restored); setMidiNotes(payload.midiNotes); setMidiInstrument(payload.midiInstrument || 'synth')
+      stop(true); setTracks(restored); setMidiNotes(safeNotes); setMidiInstrument(validInstruments.includes(payload.midiInstrument) ? payload.midiInstrument : 'synth')
       setTitle(String(payload.title || 'Imported production')); setArtist(String(payload.artist || displayName))
       setBpm(Math.max(30, Math.min(300, Number(payload.bpm) || 100)))
       setMasterThreshold(Number(payload.masterThreshold) || -10); setMasterRatio(Number(payload.masterRatio) || 4); setMasterReverb(Number(payload.masterReverb) || 0); setMasterDelay(Number(payload.masterDelay) || 0)
