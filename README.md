@@ -21,6 +21,7 @@ The architecture is informed by workflows and capabilities found in Pro Tools, C
 - Artwork/thumbnail workspace reusing TIKORA's existing photo editor.
 - Authenticated TIKORA sound catalogue reuse.
 - Eight original guided courses with 24 practical lessons, exercises, objectives and per-user browser-local completion progress.
+- Dedicated songwriting and lyrics workspace with verse/chorus/bridge section helpers, project persistence and plain-text export.
 
 ## Known technical boundaries
 
