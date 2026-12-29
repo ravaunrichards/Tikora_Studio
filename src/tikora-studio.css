@@ -53,3 +53,5 @@
 .ts-lyrics-label{display:grid;gap:8px;font-weight:700}
 .ts-lyrics-label textarea{width:100%;min-height:360px;resize:vertical;border:1px solid var(--ts-border,#34435a);border-radius:12px;background:#0c1421;color:#f4f7fb;padding:16px;font:15px/1.8 ui-monospace,SFMono-Regular,Consolas,monospace}
 .ts-lyric-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;color:var(--ts-muted,#9aa9bf);font-size:12px}
+
+.ts-file-label{font-size:12px;color:var(--ts-muted,#9aa9bf);align-self:center;max-width:100%;overflow-wrap:anywhere}
