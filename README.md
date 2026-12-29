@@ -31,4 +31,4 @@ Browser-local projects are device/browser-specific. Back up exported audio and M
 
 ## Infrastructure boundary
 
-The feature is compiled into the existing TIKORA frontend deployment. It reuses the existing TIKORA authentication and existing media/photo/audio components. It does not add a Render service, worker, database, storage bucket, independent login or new production domain.
+The feature is compiled into the existing TIKORA frontend deployment. The 3D room viewer loads the original GLB and pinned model-viewer web component from their published static URLs; it falls back to the generated preview if the interactive viewer cannot load. It reuses the existing TIKORA authentication and existing media/photo/audio components. It does not add a Render service, worker, database, storage bucket, independent login or new production domain.
