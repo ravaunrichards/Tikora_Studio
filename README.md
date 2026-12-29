@@ -12,11 +12,11 @@ The architecture is informed by workflows and capabilities found in Pro Tools, C
 
 - Multitrack audio import and microphone recording where supported.
 - Synchronized stereo playback, waveform overview, per-track gain, pan, mute, solo and three-band EQ.
-- Master-bus dynamics compression.
+- Master-bus dynamics compression, generated room reverb, delay sends and output limiting.
 - Editable 16-step MIDI piano roll with 12 chromatic pitches, tempo, synth lead, bass, plucked-key and General MIDI-style electronic drum voices.
 - Standard MIDI file import/export, General MIDI-style drum mapping, and MIDI-note persistence in local projects.
 - Stereo 48 kHz 16-bit PCM WAV mixdown of imported audio and sequenced notes.
-- Browser-local project save, reopen and delete using IndexedDB, including imported source blobs and track settings.
+- Browser-local project save, reopen and delete using IndexedDB, including imported source blobs and track settings; portable project-bundle JSON import/export packages source audio and MIDI for transfer.
 - Separate music-video workspace that reuses TIKORA's existing video editor and supports browser-capability-dependent WebM output.
 - Artwork/thumbnail workspace reusing TIKORA's existing photo editor.
 - Authenticated TIKORA sound catalogue reuse.
