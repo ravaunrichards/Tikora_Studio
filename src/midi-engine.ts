@@ -88,3 +88,54 @@ export function scheduleStudioNote(
   oscillator.onended = () => { oscillator.disconnect(); gain.disconnect() }
   return oscillator
 }
+
+export function importStudioMidi(data: ArrayBuffer): { notes: StudioMidiNote[]; bpm: number } {
+  const bytes = new Uint8Array(data)
+  const readU16 = (at: number) => (bytes[at] << 8) | bytes[at + 1]
+  const readU32 = (at: number) => ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3]
+  const textAt = (at: number, length: number) => String.fromCharCode(...bytes.slice(at, at + length))
+  if (textAt(0, 4) !== 'MThd' || bytes.length < 14) throw new Error('This is not a valid Standard MIDI File.')
+  const headerLength = readU32(4), format = readU16(8), trackCount = readU16(10), division = readU16(12)
+  if (format > 1 || !trackCount || !division || (division & 0x8000)) throw new Error('Unsupported MIDI format or time division.')
+  let cursor = 8 + headerLength, tempo = 500000
+  const notes: StudioMidiNote[] = []
+  let id = 0
+  for (let trackIndex = 0; trackIndex < trackCount && cursor + 8 <= bytes.length; trackIndex++) {
+    if (textAt(cursor, 4) !== 'MTrk') throw new Error('MIDI track header is malformed.')
+    const length = readU32(cursor + 4), end = Math.min(bytes.length, cursor + 8 + length)
+    cursor += 8
+    let tick = 0, runningStatus = 0
+    const active = new Map<string, { tick: number; pitch: number; velocity: number }>()
+    const readVar = () => {
+      let value = 0, byte = 0
+      do { if (cursor >= end) throw new Error('MIDI event is truncated.'); byte = bytes[cursor++]; value = (value << 7) | (byte & 0x7f) } while (byte & 0x80)
+      return value
+    }
+    while (cursor < end) {
+      tick += readVar()
+      let status = bytes[cursor++]
+      if (status < 0x80) { cursor--; status = runningStatus } else if (status < 0xf0) runningStatus = status
+      if (status === 0xff) {
+        const type = bytes[cursor++], size = readVar()
+        if (type === 0x51 && size === 3 && cursor + 2 < end) tempo = (bytes[cursor] << 16) | (bytes[cursor + 1] << 8) | bytes[cursor + 2]
+        cursor += size
+        if (type === 0x2f) break
+        continue
+      }
+      if (status === 0xf0 || status === 0xf7) { cursor += readVar(); continue }
+      const command = status & 0xf0, channel = status & 0x0f
+      const first = bytes[cursor++], second = command === 0xc0 || command === 0xd0 ? 0 : bytes[cursor++]
+      if (command === 0x90 && second > 0) active.set(channel + ':' + first, { tick, pitch: first, velocity: second })
+      else if (command === 0x80 || (command === 0x90 && second === 0)) {
+        const key = channel + ':' + first, start = active.get(key)
+        if (start) {
+          notes.push({ id: 'midi-import-' + (++id), pitch: start.pitch, startBeat: start.tick / division, durationBeats: Math.max(0.0625, (tick - start.tick) / division), velocity: start.velocity / 127, instrument: 'synth' })
+          active.delete(key)
+        }
+      }
+    }
+    cursor = end
+  }
+  if (!notes.length) throw new Error('No playable note events were found in this MIDI file.')
+  return { notes, bpm: Math.round(60000000 / Math.max(1, tempo)) }
+}
