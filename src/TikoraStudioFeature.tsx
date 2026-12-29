@@ -5,7 +5,7 @@ import type { StudioMidiNote } from './midi-engine'
 import { STUDIO_COURSES } from './course-catalog'
 
 type Track = { id: string; name: string; source: string; sourceBlob: Blob; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
-type SavedProject = { id: string; title: string; artist: string; bpm: number; masterThreshold: number; masterRatio: number; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
+type SavedProject = { id: string; title: string; artist: string; bpm: number; masterThreshold: number; masterRatio: number; masterReverb?: number; masterDelay?: number; tracks: Omit<Track, 'buffer'>[]; midiNotes?: StudioMidiNote[]; midiInstrument?: StudioMidiNote['instrument']; updatedAt: string }
 function openStudioDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('tikora-studio-local-projects', 1)
@@ -48,6 +48,38 @@ function dataUrlToBlob(value: string) {
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
   return new Blob([bytes.buffer], { type: match[1] || 'application/octet-stream' })
 }
+function connectMasterEffects(context: BaseAudioContext, input: AudioNode, reverbMix: number, delayMix: number) {
+  const limiter = context.createDynamicsCompressor()
+  limiter.threshold.value = -1
+  limiter.knee.value = 0
+  limiter.ratio.value = 20
+  limiter.attack.value = 0.001
+  limiter.release.value = 0.08
+  input.connect(limiter)
+  limiter.connect(context.destination)
+
+  if (reverbMix > 0) {
+    const impulse = context.createBuffer(2, Math.floor(context.sampleRate * 1.35), context.sampleRate)
+    for (let channel = 0; channel < impulse.numberOfChannels; channel++) {
+      const data = impulse.getChannelData(channel)
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 2.8)
+    }
+    const convolver = context.createConvolver(), send = context.createGain()
+    convolver.buffer = impulse
+    send.gain.value = reverbMix * 0.45
+    input.connect(send).connect(convolver).connect(limiter)
+  }
+  if (delayMix > 0) {
+    const delay = context.createDelay(1.5), send = context.createGain(), feedback = context.createGain(), wet = context.createGain()
+    delay.delayTime.value = 0.28
+    send.gain.value = delayMix * 0.5
+    feedback.gain.value = 0.24
+    wet.gain.value = 0.6
+    input.connect(send).connect(delay)
+    delay.connect(feedback).connect(delay)
+    delay.connect(wet).connect(limiter)
+  }
+}
 async function saveFile(blob: Blob, name: string) {
   const picker = (window as Window & { showSaveFilePicker?: (options: unknown) => Promise<{ createWritable: () => Promise<{ write: (value: Blob) => Promise<void>; close: () => Promise<void> }> }> }).showSaveFilePicker
   if (picker) {
@@ -74,6 +106,8 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const [bpm, setBpm] = useState(100)
   const [masterThreshold, setMasterThreshold] = useState(-10)
   const [masterRatio, setMasterRatio] = useState(4)
+  const [masterReverb, setMasterReverb] = useState(0.15)
+  const [masterDelay, setMasterDelay] = useState(0.08)
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>([])
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null)
   const [selectedProjectId, setSelectedProjectId] = useState('')
@@ -145,7 +179,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     const at = Math.min(offset.current, Math.max(0, duration - 0.01)), active: AudioScheduledSourceNode[] = []
     const master = ctx.createDynamicsCompressor()
     master.threshold.value = masterThreshold; master.knee.value = 6; master.ratio.value = masterRatio; master.attack.value = 0.003; master.release.value = 0.22
-    master.connect(ctx.destination)
+    connectMasterEffects(ctx, master, masterReverb, masterDelay)
     for (const track of audible) {
       if (at >= track.buffer.duration) continue
       const source = ctx.createBufferSource(), low = ctx.createBiquadFilter(), mid = ctx.createBiquadFilter(), high = ctx.createBiquadFilter(), gain = ctx.createGain(), pan = ctx.createStereoPanner()
@@ -209,7 +243,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       const offline = new OfflineAudioContext(2, Math.max(1, Math.ceil(duration * 48000)), 48000)
       const master = offline.createDynamicsCompressor()
       master.threshold.value = masterThreshold; master.knee.value = 6; master.ratio.value = masterRatio; master.attack.value = 0.003; master.release.value = 0.22
-      master.connect(offline.destination)
+      connectMasterEffects(offline, master, masterReverb, masterDelay)
       for (const note of midiNotes) scheduleStudioNote(offline, master, note, note.startBeat * 60 / bpm, 60 / bpm)
       for (const track of audible) {
         const source = offline.createBufferSource(), low = offline.createBiquadFilter(), mid = offline.createBiquadFilter(), high = offline.createBiquadFilter(), gain = offline.createGain(), pan = offline.createStereoPanner()
@@ -273,7 +307,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       stop(true); setTracks(restored); setMidiNotes(payload.midiNotes); setMidiInstrument(payload.midiInstrument || 'synth')
       setTitle(String(payload.title || 'Imported production')); setArtist(String(payload.artist || displayName))
       setBpm(Math.max(30, Math.min(300, Number(payload.bpm) || 100)))
-      setMasterThreshold(Number(payload.masterThreshold) || -10); setMasterRatio(Number(payload.masterRatio) || 4)
+      setMasterThreshold(Number(payload.masterThreshold) || -10); setMasterRatio(Number(payload.masterRatio) || 4); setMasterReverb(Number(payload.masterReverb) || 0); setMasterDelay(Number(payload.masterDelay) || 0)
       setCurrentProjectId(null); setSelectedProjectId('')
       setNotice('Imported project bundle with ' + restored.length + ' audio tracks and ' + payload.midiNotes.length + ' MIDI notes. Save locally to keep a browser copy.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Project bundle import failed.') }
@@ -282,7 +316,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const saveProjectLocally = async () => {
     try {
       const db = await openStudioDatabase()
-      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, masterThreshold, masterRatio, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), midiNotes, midiInstrument, updatedAt: new Date().toISOString() }
+      const project: SavedProject = { id: currentProjectId || uid(), title, artist, bpm, masterThreshold, masterRatio, masterReverb, masterDelay, tracks: tracks.map(({ buffer: _buffer, ...track }) => track), midiNotes, midiInstrument, updatedAt: new Date().toISOString() }
       await new Promise<void>((resolve, reject) => {
         const transaction = db.transaction('projects', 'readwrite')
         transaction.objectStore('projects').put(project)
@@ -308,7 +342,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       const ctx = getAudioContext(), restored: Track[] = []
       for (const track of project.tracks) restored.push({ ...track, buffer: await ctx.decodeAudioData(await track.sourceBlob.arrayBuffer()) })
       stop(true); setTracks(restored); setMidiNotes(project.midiNotes ?? []); setMidiInstrument(project.midiInstrument ?? 'synth'); setTitle(project.title); setArtist(project.artist); setBpm(project.bpm)
-      setMasterThreshold(project.masterThreshold); setMasterRatio(project.masterRatio); setCurrentProjectId(project.id)
+      setMasterThreshold(project.masterThreshold); setMasterRatio(project.masterRatio); setMasterReverb(project.masterReverb ?? 0.15); setMasterDelay(project.masterDelay ?? 0.08); setCurrentProjectId(project.id)
       setNotice('Loaded ' + project.title + ' from this browser.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not reopen this project.') }
   }
@@ -411,12 +445,12 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       <div className="ts-project"><label>Song title<input value={title} onChange={event => setTitle(event.target.value)} /></label><label>Artist<input value={artist} onChange={event => setArtist(event.target.value)} /></label><label>BPM<input type="number" min="30" max="300" value={bpm} onChange={event => setBpm(Math.max(30, Math.min(300, Number(event.target.value) || 100)))} /></label></div>
       <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={(!tracks.length && !midiNotes.length) || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><button type="button" onClick={() => void exportMidi()} disabled={!midiNotes.length}>Export MIDI</button><label className="ts-upload">Import MIDI<input type="file" accept=".mid,.midi,audio/midi,audio/x-midi" onChange={event => { void importMidi(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><button type="button" onClick={() => void saveProjectLocally()}>Save project locally</button><button type="button" onClick={() => void exportProjectBundle()} disabled={busy}>Export project bundle</button><label className="ts-upload">Import project<input type="file" accept=".json,application/json" onChange={event => { void importProjectBundle(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><select aria-label="Saved local projects" value={selectedProjectId} onChange={event => setSelectedProjectId(event.target.value)}><option value="">Saved projects ({savedProjects.length})</option>{savedProjects.map(project => <option key={project.id} value={project.id}>{project.title} · {new Date(project.updatedAt).toLocaleString()}</option>)}</select><button type="button" onClick={() => void loadProjectLocally()} disabled={!selectedProjectId}>Open project</button><button type="button" onClick={() => void deleteProjectLocally()} disabled={!selectedProjectId}>Delete saved</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
       <section className="ts-midi"><div className="ts-midi-heading"><div><strong>MIDI PIANO ROLL & STEP SEQUENCER</strong><small>16-step bar · chromatic pitches / GM drum map · saved with this project</small></div><label>Instrument<select value={midiInstrument} onChange={event => setMidiInstrument(event.target.value as StudioMidiNote['instrument'])}><option value="synth">Synth lead</option><option value="bass">Bass</option><option value="pluck">Plucked keys</option><option value="drums">Electronic drums</option></select></label><button type="button" onClick={() => setMidiNotes([])} disabled={!midiNotes.length}>Clear MIDI</button></div><div className="ts-piano-roll"><div className="ts-piano-labels">{visiblePitches.map(pitch => <span key={pitch.note}>{pitch.label}</span>)}</div><div className="ts-piano-grid">{visiblePitches.map(pitch => <div className="ts-piano-row" key={pitch.note}>{Array.from({ length: 16 }, (_, step) => <button key={step} type="button" aria-label={'Toggle ' + pitch.label + ' step ' + (step + 1)} aria-pressed={midiNotes.some(note => note.pitch === pitch.note && note.startBeat === step * 0.25 && note.instrument === midiInstrument)} className={midiNotes.some(note => note.pitch === pitch.note && note.startBeat === step * 0.25 && note.instrument === midiInstrument) ? 'on' : ''} onClick={() => toggleMidiStep(pitch.note, step)} />)}</div>)}</div></div><p>{midiNotes.length} notes · 1 bar · tempo follows {bpm} BPM. Select a cell to add or remove a note.</p></section>
-      <div className="ts-master"><strong>MASTER BUS</strong><label>Compressor threshold <input type="range" min="-36" max="0" step="1" value={masterThreshold} onChange={event => setMasterThreshold(Number(event.target.value))} /> {masterThreshold} dB</label><label>Ratio <input type="range" min="1" max="12" step=".5" value={masterRatio} onChange={event => setMasterRatio(Number(event.target.value))} /> {masterRatio}:1</label></div><div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
+      <div className="ts-master"><strong>MASTER BUS</strong><label>Reverb send <input type="range" min="0" max="1" step=".01" value={masterReverb} onChange={event => setMasterReverb(Number(event.target.value))} /> {Math.round(masterReverb * 100)}%</label><label>Delay send <input type="range" min="0" max="1" step=".01" value={masterDelay} onChange={event => setMasterDelay(Number(event.target.value))} /> {Math.round(masterDelay * 100)}%</label><span>True-peak safety limiter enabled</span><label>Compressor threshold <input type="range" min="-36" max="0" step="1" value={masterThreshold} onChange={event => setMasterThreshold(Number(event.target.value))} /> {masterThreshold} dB</label><label>Ratio <input type="range" min="1" max="12" step=".5" value={masterRatio} onChange={event => setMasterRatio(Number(event.target.value))} /> {masterRatio}:1</label></div><div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
       {tracks.length === 0 && midiNotes.length === 0 ? <div className="ts-empty"><strong>Your recording session starts here</strong><p>Import audio tracks or record a microphone take. Browser-supported WAV, MP3, FLAC, AAC and other decodable formats can be used.</p></div> : tracks.map((track, index) => <article className="ts-track" key={track.id}>
         <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · {time(track.buffer.duration)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label><label>Low EQ<input type="range" min="-12" max="12" step=".5" value={track.low} onChange={event => updateTrack(track.id, { low: Number(event.target.value) })} /></label><label>Mid EQ<input type="range" min="-12" max="12" step=".5" value={track.mid} onChange={event => updateTrack(track.id, { mid: Number(event.target.value) })} /></label><label>High EQ<input type="range" min="-12" max="12" step=".5" value={track.high} onChange={event => updateTrack(track.id, { high: Number(event.target.value) })} /></label></div>
         <div className="ts-wave">{Array.from({ length: 96 }, (_, i) => { const data = track.buffer.getChannelData(0), start = Math.floor(i / 96 * data.length), end = Math.max(start + 1, Math.floor((i + 1) / 96 * data.length)); let peak = 0; for (let j = start; j < end; j += Math.max(1, Math.floor((end - start) / 20))) peak = Math.max(peak, Math.abs(data[j] || 0)); return <i key={i} style={{ height: Math.max(4, peak * 92) + '%' }} /> })}<b style={{ left: (duration ? position / duration * 100 : 0) + '%' }} /></div>
       </article>)}
-      <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/3-band EQ/mute/solo, master-bus compression, microphone capture, a 16-step MIDI piano roll, four built-in oscillator instruments, standard MIDI export and 48 kHz 16-bit PCM WAV mixdown. Tempo-aware stretching, third-party plugin hosting, native hardware routing, multichannel export and advanced mastering processors are not yet implemented.</aside>
+      <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/3-band EQ/mute/solo, master-bus compression, master reverb and delay sends, output limiting, microphone capture, a 16-step MIDI piano roll, four built-in oscillator instruments, standard MIDI export and 48 kHz 16-bit PCM WAV mixdown. Tempo-aware stretching, third-party plugin hosting, native hardware routing, multichannel export and advanced mastering processors are not yet implemented.</aside>
     </section>}
     {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Use TIKORA's existing video editor for trim, looks, aspect ratios, templates, transitions, camera capture, voiceover and rendered exports.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label></div>
       {VideoEditorComponent ? <VideoEditorComponent sourceFile={videoFile} onExport={file => { void saveFile(file, file.name); setNotice('Edited video saved to your selected download destination.') }} onNotice={setNotice} /> :
