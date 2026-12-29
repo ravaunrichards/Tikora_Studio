@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import './tikora-studio.css'
 
-type Track = { id: string; name: string; source: string; buffer: AudioBuffer; gain: number; pan: number; muted: boolean; solo: boolean }
+type Track = { id: string; name: string; source: string; buffer: AudioBuffer; gain: number; pan: number; low: number; mid: number; high: number; muted: boolean; solo: boolean }
 type Workspace = 'music' | 'video' | 'artwork' | 'sounds' | 'learn'
 export type TikoraStudioFeatureProps = { userId: string; displayName?: string; onClose?: () => void; VideoEditorComponent?: ComponentType<{ sourceFile: File | null; onExport: (file: File) => void; onNotice: (message: string) => void }>; ArtworkEditorComponent?: ComponentType<{ files: File[]; onExport: (index: number, file: File) => void; onNotice: (message: string) => void }>; AudioLibraryComponent?: ComponentType<{ session: any }>; session?: any; onOpenAcademy?: () => void }
 
@@ -35,6 +35,8 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const [title, setTitle] = useState('Untitled production')
   const [artist, setArtist] = useState(displayName)
   const [bpm, setBpm] = useState(100)
+  const [masterThreshold, setMasterThreshold] = useState(-10)
+  const [masterRatio, setMasterRatio] = useState(4)
   const [tracks, setTracks] = useState<Track[]>([])
   const [playing, setPlaying] = useState(false)
   const [recording, setRecording] = useState(false)
@@ -81,7 +83,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       const added: Track[] = []
       for (const file of accepted) {
         const buffer = await ctx.decodeAudioData(await file.arrayBuffer())
-        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, buffer, gain: 0.85, pan: 0, muted: false, solo: false })
+        added.push({ id: uid(), name: file.name.replace(/\.[^.]+$/, ''), source: file.name, buffer, gain: 0.85, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false })
       }
       setTracks(current => [...current, ...added]); setNotice('Imported ' + added.length + ' audio track(s).')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Audio import failed.') }
@@ -98,11 +100,19 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     if (!tracks.length) { setNotice('Import or record audio before playback.'); return }
     const ctx = getAudioContext(); await ctx.resume()
     const at = Math.min(offset.current, Math.max(0, duration - 0.01)), active: AudioBufferSourceNode[] = []
+    const master = ctx.createDynamicsCompressor()
+    master.threshold.value = masterThreshold; master.knee.value = 6; master.ratio.value = masterRatio; master.attack.value = 0.003; master.release.value = 0.22
+    master.connect(ctx.destination)
     for (const track of audible) {
       if (at >= track.buffer.duration) continue
-      const source = ctx.createBufferSource(), gain = ctx.createGain(), pan = ctx.createStereoPanner()
-      source.buffer = track.buffer; gain.gain.value = track.gain; pan.pan.value = track.pan
-      source.connect(gain).connect(pan).connect(ctx.destination); source.start(0, at); active.push(source)
+      const source = ctx.createBufferSource(), low = ctx.createBiquadFilter(), mid = ctx.createBiquadFilter(), high = ctx.createBiquadFilter(), gain = ctx.createGain(), pan = ctx.createStereoPanner()
+      source.buffer = track.buffer
+      low.type = 'lowshelf'; low.frequency.value = 120; low.gain.value = track.low
+      mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.8; mid.gain.value = track.mid
+      high.type = 'highshelf'; high.frequency.value = 8000; high.gain.value = track.high
+      gain.gain.value = track.gain; pan.pan.value = track.pan
+      source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master)
+      source.start(0, at); active.push(source)
     }
     if (!active.length) { setNotice('No audible tracks at this playhead.'); return }
     sources.current = active; startAt.current = ctx.currentTime - at; offset.current = at; setPlaying(true); setNotice('Playback running.')
@@ -134,7 +144,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       recorder.onstop = async () => {
         try {
           const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }), buffer = await getAudioContext().decodeAudioData(await blob.arrayBuffer())
-          setTracks(current => [...current, { id: uid(), name: 'Vocal take ' + (current.length + 1), source: 'microphone recording', buffer, gain: 1, pan: 0, muted: false, solo: false }])
+          setTracks(current => [...current, { id: uid(), name: 'Vocal take ' + (current.length + 1), source: 'microphone recording', buffer, gain: 1, pan: 0, low: 0, mid: 0, high: 0, muted: false, solo: false }])
           setNotice('Recording added as a new audio track.')
         } catch (error) { setNotice(error instanceof Error ? error.message : 'Recording could not be decoded.') }
         finally { stream.getTracks().forEach(track => track.stop()); mediaStream.current = null }
@@ -149,10 +159,17 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     setBusy(true)
     try {
       const offline = new OfflineAudioContext(2, Math.max(1, Math.ceil(duration * 48000)), 48000)
+      const master = offline.createDynamicsCompressor()
+      master.threshold.value = masterThreshold; master.knee.value = 6; master.ratio.value = masterRatio; master.attack.value = 0.003; master.release.value = 0.22
+      master.connect(offline.destination)
       for (const track of audible) {
-        const source = offline.createBufferSource(), gain = offline.createGain(), pan = offline.createStereoPanner()
-        source.buffer = track.buffer; gain.gain.value = track.gain; pan.pan.value = track.pan
-        source.connect(gain).connect(pan).connect(offline.destination); source.start(0)
+        const source = offline.createBufferSource(), low = offline.createBiquadFilter(), mid = offline.createBiquadFilter(), high = offline.createBiquadFilter(), gain = offline.createGain(), pan = offline.createStereoPanner()
+        source.buffer = track.buffer
+        low.type = 'lowshelf'; low.frequency.value = 120; low.gain.value = track.low
+        mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.8; mid.gain.value = track.mid
+        high.type = 'highshelf'; high.frequency.value = 8000; high.gain.value = track.high
+        gain.gain.value = track.gain; pan.pan.value = track.pan
+        source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master); source.start(0)
       }
       await saveFile(wavBlob(await offline.startRendering()), (title || 'tikora-project') + '-mix.wav')
       setNotice('Exported stereo 16-bit PCM WAV at 48 kHz.')
@@ -222,12 +239,12 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     {workspace === 'music' && <section className="ts-panel">
       <div className="ts-project"><label>Song title<input value={title} onChange={event => setTitle(event.target.value)} /></label><label>Artist<input value={artist} onChange={event => setArtist(event.target.value)} /></label><label>BPM<input type="number" min="30" max="300" value={bpm} onChange={event => setBpm(Math.max(30, Math.min(300, Number(event.target.value) || 100)))} /></label></div>
       <div className="ts-transport"><button type="button" onClick={() => playing ? stop() : void play()} disabled={busy || recording}>{playing ? 'Pause' : 'Play'}</button><button type="button" onClick={() => stop(true)}>Stop</button><button type="button" onClick={() => void record()} disabled={recording || playing || busy}>Record</button><button type="button" onClick={stopRecord} disabled={!recording}>Stop recording</button><button type="button" onClick={() => void exportMix()} disabled={!tracks.length || busy}>{busy ? 'Rendering…' : 'Export WAV mix'}</button><label className="ts-upload">Import audio<input type="file" accept="audio/*" multiple onChange={event => { if (event.target.files) void importAudio(event.target.files); event.currentTarget.value = '' }} /></label><span>{time(position)} / {time(duration)}</span></div>
-      <div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
+      <div className="ts-master"><strong>MASTER BUS</strong><label>Compressor threshold <input type="range" min="-36" max="0" step="1" value={masterThreshold} onChange={event => setMasterThreshold(Number(event.target.value))} /> {masterThreshold} dB</label><label>Ratio <input type="range" min="1" max="12" step=".5" value={masterRatio} onChange={event => setMasterRatio(Number(event.target.value))} /> {masterRatio}:1</label></div><div className="ts-ruler"><span>00:00</span><span>{time(duration / 4)}</span><span>{time(duration / 2)}</span><span>{time(duration * .75)}</span><span>{time(duration)}</span></div>
       {tracks.length === 0 ? <div className="ts-empty"><strong>Your recording session starts here</strong><p>Import audio tracks or record a microphone take. Browser-supported WAV, MP3, FLAC, AAC and other decodable formats can be used.</p></div> : tracks.map((track, index) => <article className="ts-track" key={track.id}>
-        <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · {time(track.buffer.duration)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label></div>
+        <div className="ts-track-controls"><strong>{index + 1}. {track.name}</strong><small>{track.source} · {track.buffer.sampleRate} Hz · {time(track.buffer.duration)}</small><div className="ts-track-actions"><button type="button" onClick={() => updateTrack(track.id, { muted: !track.muted })}>{track.muted ? 'Unmute' : 'Mute'}</button><button type="button" onClick={() => updateTrack(track.id, { solo: !track.solo })}>{track.solo ? 'Unsolo' : 'Solo'}</button><button type="button" onClick={() => setTracks(current => current.filter(item => item.id !== track.id))}>Remove</button></div><label>Level<input type="range" min="0" max="1.5" step=".01" value={track.gain} onChange={event => updateTrack(track.id, { gain: Number(event.target.value) })} /></label><label>Pan<input type="range" min="-1" max="1" step=".01" value={track.pan} onChange={event => updateTrack(track.id, { pan: Number(event.target.value) })} /></label><label>Low EQ<input type="range" min="-12" max="12" step=".5" value={track.low} onChange={event => updateTrack(track.id, { low: Number(event.target.value) })} /></label><label>Mid EQ<input type="range" min="-12" max="12" step=".5" value={track.mid} onChange={event => updateTrack(track.id, { mid: Number(event.target.value) })} /></label><label>High EQ<input type="range" min="-12" max="12" step=".5" value={track.high} onChange={event => updateTrack(track.id, { high: Number(event.target.value) })} /></label></div>
         <div className="ts-wave">{Array.from({ length: 96 }, (_, i) => { const data = track.buffer.getChannelData(0), start = Math.floor(i / 96 * data.length), end = Math.max(start + 1, Math.floor((i + 1) / 96 * data.length)); let peak = 0; for (let j = start; j < end; j += Math.max(1, Math.floor((end - start) / 20))) peak = Math.max(peak, Math.abs(data[j] || 0)); return <i key={i} style={{ height: Math.max(4, peak * 92) + '%' }} /> })}<b style={{ left: (duration ? position / duration * 100 : 0) + '%' }} /></div>
       </article>)}
-      <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/mute/solo, microphone capture and 48 kHz 16-bit PCM WAV mixdown. BPM is project metadata; tempo-aware stretching, MIDI sequencing, virtual instruments, plugin hosting, hardware routing and advanced mastering are not yet implemented.</aside>
+      <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/3-band EQ/mute/solo, master-bus compression, microphone capture and 48 kHz 16-bit PCM WAV mixdown. BPM is project metadata; tempo-aware stretching, MIDI sequencing, virtual instruments, plugin hosting, hardware routing, multichannel export and advanced mastering processors are not yet implemented.</aside>
     </section>}
     {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Use TIKORA's existing video editor for trim, looks, aspect ratios, templates, transitions, camera capture, voiceover and rendered exports.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label></div>
       {VideoEditorComponent ? <VideoEditorComponent sourceFile={videoFile} onExport={file => { void saveFile(file, file.name); setNotice('Edited video saved to your selected download destination.') }} onNotice={setNotice} /> :
