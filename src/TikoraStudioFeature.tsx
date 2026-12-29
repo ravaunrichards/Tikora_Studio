@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import './tikora-studio.css'
 
 type Track = { id: string; name: string; source: string; buffer: AudioBuffer; gain: number; pan: number; muted: boolean; solo: boolean }
 type Workspace = 'music' | 'video' | 'artwork' | 'learn'
-export type TikoraStudioFeatureProps = { userId: string; displayName?: string; onClose?: () => void }
+export type TikoraStudioFeatureProps = { userId: string; displayName?: string; onClose?: () => void; VideoEditorComponent?: ComponentType<{ sourceFile: File | null; onExport: (file: File) => void; onNotice: (message: string) => void }>; ArtworkEditorComponent?: ComponentType<{ files: File[]; onExport: (index: number, file: File) => void; onNotice: (message: string) => void }> }
 
 function uid() { return crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random() }
 function wavBlob(buffer: AudioBuffer) {
@@ -30,7 +30,7 @@ async function saveFile(blob: Blob, name: string) {
   anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1200)
 }
 
-export default function TikoraStudioFeature({ userId, displayName = 'TIKORA creator', onClose }: TikoraStudioFeatureProps) {
+export default function TikoraStudioFeature({ userId, displayName = 'TIKORA creator', onClose, VideoEditorComponent, ArtworkEditorComponent }: TikoraStudioFeatureProps) {
   const [workspace, setWorkspace] = useState<Workspace>('music')
   const [title, setTitle] = useState('Untitled production')
   const [artist, setArtist] = useState(displayName)
@@ -42,6 +42,8 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('Import audio or record a take to begin.')
   const [videoUrl, setVideoUrl] = useState('')
+  const [videoFile, setVideoFile] = useState<File | null>(null)
+  const [artworkFiles, setArtworkFiles] = useState<File[]>([])
   const [videoTitle, setVideoTitle] = useState('')
   const [videoDuration, setVideoDuration] = useState(0)
   const [inPoint, setInPoint] = useState(0)
@@ -163,7 +165,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   const loadVideo = (file?: File) => {
     if (!file || !file.type.startsWith('video/')) return
     if (videoUrl) URL.revokeObjectURL(videoUrl)
-    setVideoUrl(URL.createObjectURL(file)); setVideoTitle(file.name.replace(/\.[^.]+$/, '')); setInPoint(0); setOutPoint(0)
+    setVideoUrl(URL.createObjectURL(file)); setVideoFile(file); setVideoTitle(file.name.replace(/\.[^.]+$/, '')); setInPoint(0); setOutPoint(0)
   }
   const captureThumbnail = async () => {
     const video = videoRef.current, canvas = canvasRef.current
@@ -227,9 +229,13 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       </article>)}
       <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track gain/pan/mute/solo, microphone capture and 48 kHz 16-bit PCM WAV mixdown. BPM is project metadata; tempo-aware stretching, MIDI sequencing, virtual instruments, plugin hosting, hardware routing and advanced mastering are not yet implemented.</aside>
     </section>}
-    {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Import a video, preview it, set trim points, add a title overlay, capture a thumbnail and render WebM where supported.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label></div>
-      {videoUrl ? <><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={event => { setVideoDuration(event.currentTarget.duration); setOutPoint(event.currentTarget.duration) }} /><div className="ts-project"><label>Video title<input value={videoTitle} onChange={event => setVideoTitle(event.target.value)} /></label><label>In point (seconds)<input type="number" min="0" max={videoDuration} step=".1" value={inPoint} onChange={event => setInPoint(Number(event.target.value))} /></label><label>Out point (seconds)<input type="number" min={inPoint} max={videoDuration} step=".1" value={outPoint} onChange={event => setOutPoint(Number(event.target.value))} /></label></div><div className="ts-transport"><button type="button" onClick={() => void captureThumbnail()}>Capture thumbnail PNG</button><button type="button" disabled={rendering} onClick={() => void renderVideo()}>{rendering ? 'Rendering…' : 'Render WebM video'}</button></div></> : <div className="ts-empty"><strong>Start a separate music-video project</strong><p>Import a local video to begin. This video timeline is independent of the audio production session.</p></div>}<canvas ref={canvasRef} className="ts-hidden-canvas" /></section>}
-    {workspace === 'artwork' && <section className="ts-panel"><div className="ts-heading"><div><small>RELEASE ASSETS</small><h1>Artwork & Thumbnails</h1><p>Capture a source-frame thumbnail from Music Video Studio. A layered album-cover editor is not yet implemented.</p></div></div><div className="ts-empty"><strong>Artwork workspace</strong><p>Thumbnail capture is available from the video workspace. Album artwork layers, advanced typography and design templates remain unimplemented.</p><button type="button" onClick={() => setWorkspace('video')}>Open Music Video Studio</button></div></section>}
+    {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Use TIKORA's existing video editor for trim, looks, aspect ratios, templates, transitions, camera capture, voiceover and rendered exports.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label></div>
+      {VideoEditorComponent ? <VideoEditorComponent sourceFile={videoFile} onExport={file => { void saveFile(file, file.name); setNotice('Edited video saved to your selected download destination.') }} onNotice={setNotice} /> :
+        videoUrl ? <><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={event => { setVideoDuration(event.currentTarget.duration); setOutPoint(event.currentTarget.duration) }} /><div className="ts-project"><label>Video title<input value={videoTitle} onChange={event => setVideoTitle(event.target.value)} /></label><label>In point (seconds)<input type="number" min="0" max={videoDuration} step=".1" value={inPoint} onChange={event => setInPoint(Number(event.target.value))} /></label><label>Out point (seconds)<input type="number" min={inPoint} max={videoDuration} step=".1" value={outPoint} onChange={event => setOutPoint(Number(event.target.value))} /></label></div><div className="ts-transport"><button type="button" onClick={() => void captureThumbnail()}>Capture thumbnail PNG</button><button type="button" disabled={rendering} onClick={() => void renderVideo()}>{rendering ? 'Rendering…' : 'Render WebM video'}</button></div></> : <div className="ts-empty"><strong>Start a separate music-video project</strong><p>Import a local video to begin. This video timeline is independent of the audio production session.</p></div>}
+      <canvas ref={canvasRef} className="ts-hidden-canvas" /><p className="ts-notice" role="status">{notice}</p></section>}
+    {workspace === 'artwork' && <section className="ts-panel"><div className="ts-heading"><div><small>RELEASE ASSETS</small><h1>Artwork & Thumbnails</h1><p>Prepare cover artwork and thumbnails with TIKORA's existing photo editor.</p></div><label className="ts-upload">Import artwork<input type="file" accept="image/*" multiple onChange={event => { setArtworkFiles(Array.from(event.target.files ?? [])); event.currentTarget.value = '' }} /></label></div>
+      {ArtworkEditorComponent ? <ArtworkEditorComponent files={artworkFiles} onExport={(index, file) => { void saveFile(file, file.name); setNotice('Edited artwork saved.') }} onNotice={setNotice} /> : <div className="ts-empty"><strong>Artwork editor unavailable</strong><p>The host application did not provide its existing photo editor.</p></div>}
+      <p className="ts-notice" role="status">{notice}</p></section>}
     {workspace === 'learn' && <section className="ts-panel"><div className="ts-heading"><div><small>LEARNING</small><h1>TIKORA Studio Courses</h1><p>Learning catalogue foundation.</p></div></div><div className="ts-courses">{['Recording fundamentals', 'Music theory & composition', 'Beat-making & rhythm', 'Vocal production', 'Mixing & signal flow', 'Mastering & loudness', 'Music-video editing', 'Artwork & release preparation'].map((name, i) => <article key={name}><small>COURSE {String(i + 1).padStart(2, '0')}</small><strong>{name}</strong><span>Course lessons are not connected yet.</span></article>)}</div></section>}
   </main>
 }
