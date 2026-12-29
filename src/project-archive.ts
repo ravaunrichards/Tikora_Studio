@@ -45,5 +45,5 @@ export function createStudioZip(entries: StudioArchiveEntry[]) {
   const end = new Uint8Array(22), ev = new DataView(end.buffer)
   put32(ev, 0, 0x06054b50); put16(ev, 4, 0); put16(ev, 6, 0); put16(ev, 8, entries.length); put16(ev, 10, entries.length)
   put32(ev, 12, centralSize); put32(ev, 16, localOffset); put16(ev, 20, 0)
-  return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' })
+  const parts = [...localParts, ...centralParts, end]\n  const total = parts.reduce((sum, part) => sum + part.length, 0)\n  const archive = new Uint8Array(total)\n  let offset = 0\n  for (const part of parts) { archive.set(part, offset); offset += part.length }\n  return new Blob([archive.buffer], { type: 'application/zip' })
 }
