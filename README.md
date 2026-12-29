@@ -14,16 +14,17 @@ The architecture is informed by workflows and capabilities found in Pro Tools, C
 - Synchronized stereo playback, waveform overview, per-track gain, pan, mute, solo and three-band EQ.
 - Master-bus dynamics compression.
 - Editable 16-step MIDI piano roll with 12 chromatic pitches, tempo, synth lead, bass, plucked-key and General MIDI-style electronic drum voices.
-- Standard MIDI file export and MIDI-note persistence in local projects.
+- Standard MIDI file import/export, General MIDI-style drum mapping, and MIDI-note persistence in local projects.
 - Stereo 48 kHz 16-bit PCM WAV mixdown of imported audio and sequenced notes.
 - Browser-local project save, reopen and delete using IndexedDB, including imported source blobs and track settings.
 - Separate music-video workspace that reuses TIKORA's existing video editor and supports browser-capability-dependent WebM output.
 - Artwork/thumbnail workspace reusing TIKORA's existing photo editor.
 - Authenticated TIKORA sound catalogue reuse.
+- Eight original guided courses with 24 practical lessons, exercises, objectives and per-user browser-local completion progress.
 
 ## Known technical boundaries
 
-This is a growing browser-based production foundation, not yet a full desktop DAW replacement. The current sequencer uses built-in oscillator voices; it does not yet host VST/AU/AAX plugins or sample-based virtual instruments. Also not yet implemented are full MIDI keyboard recording and editing, tempo-aware time-stretching, native ASIO/Core Audio/JACK device routing, advanced mastering and restoration processors, surround/multichannel mixdown, a complete multitrack video timeline, guaranteed MP4/H.264 encoding, layered graphic design, cloud-synced Studio projects, and full course lesson delivery.
+This is a growing browser-based production foundation, not yet a full desktop DAW replacement. The current sequencer uses built-in oscillator voices; it does not yet host VST/AU/AAX plugins or sample-based virtual instruments. Also not yet implemented are full MIDI keyboard recording and editing, tempo-aware time-stretching, native ASIO/Core Audio/JACK device routing, advanced mastering and restoration processors, surround/multichannel mixdown, a complete multitrack video timeline, guaranteed MP4/H.264 encoding, layered graphic design, cloud-synced Studio projects, and cloud-synced course progress and Academy-wide course administration.
 
 Browser-local projects are device/browser-specific. Back up exported audio and MIDI files separately. Unsupported operations must be reported rather than represented as working.
 
