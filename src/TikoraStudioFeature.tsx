@@ -64,8 +64,11 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     sources.current.forEach(source => { try { source.stop() } catch { /* already stopped */ } })
     mediaStream.current?.getTracks().forEach(track => track.stop())
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
-    if (videoUrl) URL.revokeObjectURL(videoUrl)
     void context.current?.close()
+  }, [])
+  useEffect(() => {
+    if (!videoUrl) return
+    return () => URL.revokeObjectURL(videoUrl)
   }, [videoUrl])
 
   const importAudio = async (files: FileList | File[]) => {
@@ -101,7 +104,15 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
     }
     if (!active.length) { setNotice('No audible tracks at this playhead.'); return }
     sources.current = active; startAt.current = ctx.currentTime - at; offset.current = at; setPlaying(true); setNotice('Playback running.')
-    active[active.length - 1].onended = () => { sources.current = []; offset.current = 0; setPosition(0); setPlaying(false) }
+    let ended = 0
+    active.forEach(source => {
+      source.onended = () => {
+        ended += 1
+        if (ended === active.length && sources.current.length > 0) {
+          sources.current = []; offset.current = 0; setPosition(0); setPlaying(false)
+        }
+      }
+    })
   }
   useEffect(() => {
     if (!playing) return
