@@ -20,3 +20,28 @@
 .ts-piano-row button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .ts-midi>p{font-size:12px;color:var(--ts-muted,#9aa9bf);margin:12px 0 0}
 @media(max-width:650px){.ts-midi{padding:12px}.ts-midi-heading{align-items:flex-start}.ts-midi-heading label{width:100%;justify-content:space-between}}
+
+
+/* Structured Studio learning */
+.ts-course-layout{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:18px;align-items:start}
+.ts-course-list{display:grid;gap:8px}
+.ts-course-list>button,.ts-course-lesson-nav>button{display:grid;gap:5px;text-align:left;border:1px solid var(--ts-border,#29354a);background:var(--ts-surface,#101725);border-radius:10px;padding:12px;color:inherit;cursor:pointer}
+.ts-course-list>button.active,.ts-course-lesson-nav>button.active{border-color:#42d8b0;background:#16312f}
+.ts-course-list small,.ts-course-content small{color:var(--ts-muted,#9aa9bf);font-size:11px}
+.ts-course-list strong{font-size:14px}
+.ts-course-list span{font-size:12px;color:var(--ts-muted,#9aa9bf)}
+.ts-course-content{min-width:0;border:1px solid var(--ts-border,#29354a);border-radius:14px;padding:18px;background:var(--ts-surface,#101725)}
+.ts-course-intro h2{margin:5px 0;font-size:23px}
+.ts-course-intro p,.ts-lesson p,.ts-lesson li{color:var(--ts-muted,#aebbd0);line-height:1.65}
+.ts-course-lesson-nav{display:flex;gap:7px;flex-wrap:wrap;margin:16px 0}
+.ts-course-lesson-nav>button{display:flex;align-items:center;gap:8px;font-size:12px}
+.ts-course-lesson-nav>button span{font-weight:800;color:#5fe1bc}
+.ts-lesson{border-top:1px solid var(--ts-border,#29354a);padding-top:16px}
+.ts-lesson-meta{display:grid;gap:6px}
+.ts-lesson-meta strong{font-size:19px}
+.ts-lesson h3{font-size:13px;margin:18px 0 6px}
+.ts-lesson ol{padding-left:22px}
+.ts-lesson li{margin:8px 0}
+.ts-lesson>button{margin:12px 8px 0 0}
+@media(max-width:760px){.ts-course-layout{grid-template-columns:1fr}.ts-course-list{grid-template-columns:repeat(2,minmax(0,1fr))}.ts-course-content{padding:13px}}
+@media(max-width:420px){.ts-course-list{grid-template-columns:1fr}}
