@@ -264,6 +264,37 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
   }
   const stopRecord = () => { if (mediaRecorder.current?.state !== 'inactive') mediaRecorder.current?.stop(); setRecording(false) }
 
+  const createMixdownFile = async () => {
+    if (!tracks.length && !midiNotes.length) throw new Error('Add audio or MIDI content before using the current mix.')
+    const offline = new OfflineAudioContext(2, Math.max(1, Math.ceil(duration * exportSampleRate)), exportSampleRate)
+    const master = offline.createDynamicsCompressor()
+    master.threshold.value = masterThreshold; master.knee.value = 6; master.ratio.value = masterRatio; master.attack.value = 0.003; master.release.value = 0.22
+    connectMasterEffects(offline, master, masterReverb, masterDelay)
+    for (const note of midiNotes) scheduleStudioNote(offline, master, note, note.startBeat * 60 / bpm, 60 / bpm)
+    for (const track of audible) {
+      const source = offline.createBufferSource(), low = offline.createBiquadFilter(), mid = offline.createBiquadFilter(), high = offline.createBiquadFilter(), gain = offline.createGain(), pan = offline.createStereoPanner()
+      source.buffer = track.buffer
+      low.type = 'lowshelf'; low.frequency.value = 120; low.gain.value = track.low
+      mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.8; mid.gain.value = track.mid
+      high.type = 'highshelf'; high.frequency.value = 8000; high.gain.value = track.high
+      gain.gain.value = track.gain
+      applyClipEnvelope(gain, track, track.offset ?? 0, 0, clipLength(track), clipLength(track))
+      pan.pan.value = track.pan
+      source.connect(low).connect(mid).connect(high).connect(gain).connect(pan).connect(master)
+      source.start(track.offset ?? 0, track.trimStart ?? 0, clipLength(track))
+    }
+    const blob = wavBlob(await offline.startRendering(), wavBitDepth)
+    return new File([blob], (title || 'tikora-project') + '-mix.wav', { type: 'audio/wav' })
+  }
+  const useCurrentMixAsVideoSoundtrack = async () => {
+    setBusy(true)
+    try {
+      const file = await createMixdownFile()
+      setVideoMusicFile(file)
+      setNotice('Current Studio mix is ready as the music-video soundtrack.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not prepare the current mix.') }
+    finally { setBusy(false) }
+  }
   const exportMix = async () => {
     if (!tracks.length && !midiNotes.length) return
     setBusy(true)
@@ -538,7 +569,7 @@ export default function TikoraStudioFeature({ userId, displayName = 'TIKORA crea
       <p className="ts-notice" role="status">{notice}</p><aside className="ts-limits"><strong>Engine capabilities:</strong> synchronized stereo playback, per-track clip trim, timeline offset, fade-in/fade-out, gain/pan/3-band EQ/mute/solo, master-bus compression, reverb and delay sends, output limiting, microphone capture, a 16-step MIDI piano roll, four built-in oscillator instruments, standard MIDI import/export, and stereo WAV mixdown at selectable 44.1/48/96 kHz with 16-bit PCM, 24-bit PCM or 32-bit float. Tempo-aware stretching, third-party plugin hosting, native hardware routing, multichannel export and advanced restoration/mastering processors are not yet implemented.</aside>
     </section>}
     {workspace === 'lyrics' && <section className="ts-panel"><div className="ts-heading"><div><small>SONGWRITING WORKSPACE</small><h1>Lyrics & Song Structure</h1><p>Write and organize verses, pre-choruses, hooks, bridges and outros. Lyrics are saved with the Studio project.</p></div><button type="button" onClick={() => void saveFile(new Blob([lyrics], { type: 'text/plain;charset=utf-8' }), (title || 'song') + '-lyrics.txt')}>Export lyrics TXT</button></div><div className="ts-lyric-tools">{['[Intro]','[Verse 1]','[Pre-Chorus]','[Chorus]','[Verse 2]','[Bridge]','[Final Chorus]','[Outro]'].map(section => <button type="button" key={section} onClick={() => setLyrics(current => (current && !current.endsWith('\n') ? current + '\n' : current) + section + '\n')}>{section}</button>)}</div><label className="ts-lyrics-label">Song lyrics<textarea value={lyrics} onChange={event => setLyrics(event.target.value)} rows={22} placeholder="[Verse 1]\nWrite your lyrics here...\n\n[Chorus]\nWrite your hook here..." /></label><div className="ts-lyric-footer"><span>{lyrics.trim() ? lyrics.trim().split(/\s+/).length : 0} words · {lyrics.split('\n').length} lines</span><button type="button" onClick={() => setLyrics('')} disabled={!lyrics}>Clear lyrics</button></div></section>}
-    {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Use TIKORA's existing video editor for trim, looks, aspect ratios, templates, transitions, camera capture, voiceover and rendered exports.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><label className="ts-upload">Add song soundtrack<input type="file" accept="audio/*" onChange={event => { setVideoMusicFile(event.target.files?.[0] ?? null); event.currentTarget.value = '' }} /></label>{videoMusicFile && <span className="ts-file-label">Soundtrack: {videoMusicFile.name}</span>}</div>
+    {workspace === 'video' && <section className="ts-panel"><div className="ts-heading"><div><small>SEPARATE VIDEO WORKSPACE</small><h1>Music Video Studio</h1><p>Use TIKORA's existing video editor for trim, looks, aspect ratios, templates, transitions, camera capture, voiceover and rendered exports.</p></div><label className="ts-upload">Import video<input type="file" accept="video/*" onChange={event => { loadVideo(event.target.files?.[0]); event.currentTarget.value = '' }} /></label><label className="ts-upload">Add song soundtrack<input type="file" accept="audio/*" onChange={event => { setVideoMusicFile(event.target.files?.[0] ?? null); event.currentTarget.value = '' }} /></label><button type="button" onClick={() => void useCurrentMixAsVideoSoundtrack()} disabled={busy || (!tracks.length && !midiNotes.length)}>Use current Studio mix</button>{videoMusicFile && <span className="ts-file-label">Soundtrack: {videoMusicFile.name}</span>}</div>
       {VideoEditorComponent ? <VideoEditorComponent sourceFile={videoFile} musicFile={videoMusicFile} onExport={file => { void saveFile(file, file.name); setNotice('Edited video saved to your selected download destination.') }} onNotice={setNotice} /> :
         videoUrl ? <><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={event => { setVideoDuration(event.currentTarget.duration); setOutPoint(event.currentTarget.duration) }} /><div className="ts-project"><label>Video title<input value={videoTitle} onChange={event => setVideoTitle(event.target.value)} /></label><label>In point (seconds)<input type="number" min="0" max={videoDuration} step=".1" value={inPoint} onChange={event => setInPoint(Number(event.target.value))} /></label><label>Out point (seconds)<input type="number" min={inPoint} max={videoDuration} step=".1" value={outPoint} onChange={event => setOutPoint(Number(event.target.value))} /></label></div><div className="ts-transport"><button type="button" onClick={() => void captureThumbnail()}>Capture thumbnail PNG</button><button type="button" disabled={rendering} onClick={() => void renderVideo()}>{rendering ? 'Rendering…' : 'Render WebM video'}</button></div></> : <div className="ts-empty"><strong>Start a separate music-video project</strong><p>Import a local video to begin. This video timeline is independent of the audio production session.</p></div>}
       <canvas ref={canvasRef} className="ts-hidden-canvas" /><p className="ts-notice" role="status">{notice}</p></section>}
