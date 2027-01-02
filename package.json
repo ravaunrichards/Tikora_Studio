@@ -12,6 +12,6 @@
   },
   "scripts": {
     "check:tikora-standard": "node scripts/check-tikora-functional-standard.mjs",
-    "check:release-readiness": "node scripts/check-release-readiness.mjs"
+    "release:readiness": "node scripts/check-release-readiness.mjs"
   }
 }
